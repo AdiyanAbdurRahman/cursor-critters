@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Cursor Critters</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data:">
+<link rel="stylesheet" href="../dist/studio.css">
+<main id="mat">
+  <h1>Cursor Critters</h1>
+  <div id="who" role="radiogroup" aria-label="Character"></div>
+  <canvas id="stage" aria-label="3D preview. Drag to turn it around."></canvas>
+  <p id="tip">Drag to spin, scroll to zoom, click to poke</p>
+  <div id="moves" role="group" aria-label="Preview an action"></div>
+</main>
+<aside>
+  <nav role="tablist"><button role="tab" data-tab="look" aria-selected="true">Look</button><button role="tab" data-tab="desk" aria-selected="false">On your desktop</button></nav>
+  <div id="look" class="page"></div><div id="desk" class="page" hidden></div>
+  <footer><button id="live" aria-pressed="true"></button></footer>
+</aside>
+<script src="../dist/studio.js"></script></html>

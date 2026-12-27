@@ -1,0 +1,45 @@
+# Contributing
+
+1. For anything bigger than a small fix, open an issue first so we can agree on it.
+2. Fork the repository and make a branch.
+3. Run `npm install`, then `npm start`, and try your change on Windows.
+4. Open a pull request saying what changed. For anything visual, add a screenshot.
+
+By contributing, you agree that your work is shared under the [MIT License](LICENSE).
+
+## Where things are
+
+| File | What it does |
+|---|---|
+| `src/lib/species.js` | Body shapes, colors, patterns and ready-made looks |
+| `src/lib/character.js` | Poses, animation and accessories |
+| `src/lib/follower.js` | Chasing, resting, clicking, dragging and bedtime routines |
+| `src/lib/home.js` | The house and nests |
+| `src/lib/shaders.js` | Ink lines, paint, coat patterns and the sticker border |
+| `src/lib/sdf.js` | Turns the body shapes into 3D models |
+| `src/lib/stage.js` | Camera, drawing and small effects such as stars and Zs |
+| `src/overlay.js` | The character on the desktop |
+| `src/studio.js` | The studio window |
+| `src/main.js` | Windows, tray icon and settings |
+| `native/winmouse.c` | Mouse buttons and pointer swapping |
+
+## Adding a character
+
+1. Add its body, bones, colors and looks to `SPECIES` in `src/lib/species.js`. Characters are described with simple blobs that get blended together, so there are no model files.
+2. Give it a coat pattern in `src/lib/shaders.js`.
+3. Two-legged characters can reuse `poseBird` and four-legged ones `poseCat` in `src/lib/character.js`.
+4. Add a home in `src/lib/home.js` and a bedtime routine in `src/lib/follower.js`.
+5. Add its name to the tray menu in `src/main.js`, and to `VERB` in `src/studio.js`.
+
+## The native module
+
+`native/winmouse.node` is built from `native/winmouse.c`. After changing the C file, rebuild it with MinGW-w64:
+
+    x86_64-w64-mingw32-gcc -O2 -s -shared -static-libgcc -fno-strict-aliasing native/winmouse.c -o native/winmouse.node -luser32
+
+## Checking visuals without Windows
+
+The scripts in `dev/` draw characters to image files in `out/dev`. They need Python with Playwright and Pillow. Build with `node build.mjs dev`, then for example:
+
+    python dev/homes.py
+    python dev/bed.py cat
