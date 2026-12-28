@@ -35,6 +35,10 @@ By contributing, you agree that your work is shared under the [MIT License](LICE
 | `follower` | Chasing, resting, clicking, dragging and bedtime |
 | `stage` | Camera, shaders, drawing and small effects |
 | `display`, `native` | X11 windows, OpenGL and the C functions behind them |
+| `finder` | Where the pointer is, on each kind of desktop |
+| `mice` | Mouse buttons, where the desktop hides them |
+| `cursor` | The sticker arrow and small dot |
+| `host` | Which desktop this is |
 | `link` | Messages between the app, the studio, the command line and the GNOME extension |
 | `desktop` | The app: the character on the desktop |
 | `studio`, `ui` | The studio window |

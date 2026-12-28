@@ -1,0 +1,24 @@
+namespace critters.cursor
+
+priv fn word(file: [u8], at: u64) -> u32 { file[at].to_u32() | file[at + 1].to_u32() << 8 | file[at + 2].to_u32() << 16 | file[at + 3].to_u32() << 24 }
+
+priv fn pixel(file: [u8], image: u64, x: u64, y: u64) -> u32 { word(file, image + 36 + (y * word(file, image + 16).to_u64() + x) * 4) }
+
+test "a pointer file holds every size, with the hot spot on the point that points" {
+    for style in [Style.Arrow, .Dot] {
+        let file = encode(style, 0x3fae8f)
+        for i in 0..SIZES.len() {
+            let at = word(file, 24 + i * 12).to_u64()
+            let size = word(file, at + 16).to_u64()
+            assert word(file, at + 8) == SIZES[i]
+            let hot = word(file, at + 24).to_u64()
+            // Solid at the hot spot, see-through in the corners, and the character's color inside.
+            assert pixel(file, at, hot, hot) >> 24 == 255
+            assert pixel(file, at, 0, 0) == 0
+            assert pixel(file, at, size - 1, size - 1) == 0
+            let inside = if style == .Dot { hot } else { size / 4 }
+            assert pixel(file, at, inside, if style == .Dot { hot } else { size * 7 / 16 }) & 0xffffff == 0x3fae8f
+        }
+        assert file.len() == word(file, 24 + (SIZES.len() - 1) * 12).to_u64() + 36 + 128 * 128 * 4
+    }
+}

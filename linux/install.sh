@@ -53,4 +53,7 @@ case ${XDG_CURRENT_DESKTOP:-} in *GNOME*)
         exit
     fi ;;
 esac
+[ -z "${WAYLAND_DISPLAY:-}" ] || case ${XDG_CURRENT_DESKTOP:-} in *GNOME*) ;; *)
+    echo "To let your critter see every click, copy linux/70-cursor-critters.rules as the README shows." ;;
+esac
 echo "Installed. Open Cursor Critters from your apps, or run: $bin/cursor-critters"

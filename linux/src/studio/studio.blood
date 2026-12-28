@@ -62,8 +62,8 @@ pub struct Studio {
     /// Settings the app hasn't heard about yet.
     priv changed: bool
     priv found: bool
-    /// Only GNOME has the extension that can find the pointer under Wayland.
-    priv gnome: bool
+    priv host: critters.host.Host
+    priv wayland: bool
     priv tab: Tab
     priv scroll: f32
     priv page_height: f32
@@ -76,9 +76,11 @@ pub struct Studio {
     priv picker: Option<Picker>
     priv rng: std.rand.Rng
     priv closing: bool
+    /// The app should close too.
+    priv quit_all: bool
 }
 
-pub fn open(move app: critters.link.Peer, gnome: bool) -> Studio
+pub fn open(move app: critters.link.Peer, host: critters.host.Host, wayland: bool) -> Studio
 needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys }
 fails { critters.display.Error, critters.gl.ShaderError } {
     app.send(.Hello)
@@ -87,7 +89,7 @@ fails { critters.display.Error, critters.gl.ShaderError } {
     // The app answers at once, with the settings last.
     let known = false
     while !known && !app.is_gone() {
-        let news = app.wait(-1, 1000)
+        let news = app.wait(1000)
         if news.is_empty() { break }
         for m in news {
             if m is .Density(pixels) { scale = pixels }
@@ -106,13 +108,13 @@ fails { critters.display.Error, critters.gl.ShaderError } {
     Studio {
         display, window, canvas, app, settings
         painter: critters.stage.Painter.new()?
-        changed: false, found: true, gnome, tab: .Look, scroll: 0.0, page_height: 0.0, mouse: Mouse {}, cursor: .Arrow, hot: false
+        changed: false, found: true, host, wayland, tab: .Look, scroll: 0.0, page_height: 0.0, mouse: Mouse {}, cursor: .Arrow, hot: false
         preview: Preview {
             critter: critters.critter.Critter.new(settings.kind, settings.look(), seed), stage: critters.stage.Stage.new(3.7, 150.0)
             action: .Stand, bedtime: 0.0, pop: 0.0, yaw: 0.0, elevation: critters.follower.ELEVATION, spin: 0.0, zoom: 3.7, held: false, travel: 0.0, last: (0.0, 0.0)
         }
         portraits: [Portrait { picture: critters.ui.new_picture(PORTRAIT * density), shows: .None } for _ in 0..9u64]
-        picker: .None, rng: std.rand.seeded(seed), closing: false
+        picker: .None, rng: std.rand.seeded(seed), closing: false, quit_all: false
     }
 }
 
@@ -120,7 +122,7 @@ fails { critters.display.Error, critters.gl.ShaderError } {
 pub fn Studio.run(mut s: Studio) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys } fails { critters.gl.ShaderError } {
     let last = std.perf.now_ns()
     while !s.closing && !s.app.is_gone() {
-        for m in s.app.wait(-1, 0) { hear(mut s, m) }
+        for m in s.app.wait(0) { hear(mut s, m) }
         read_events(mut s)
         let now = std.perf.now_ns()
         frame(mut s, std.f32.min(0.05, (now - last).to_f32() / 1.0e9))?
@@ -129,6 +131,7 @@ pub fn Studio.run(mut s: Studio) needs { critters.x11.Sys, critters.gl.Egl, crit
             s.changed = false
             s.app.send(.Settings(s.settings.to_text()))
         }
+        if s.quit_all { s.app.send(.Quit); s.closing = true }
     }
     s.display.close_window(s.window)
     s.display.flush()

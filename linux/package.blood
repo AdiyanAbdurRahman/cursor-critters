@@ -7,7 +7,7 @@ Package {
     entry: "critters.main"
     deps: [Dep { name: "math", source: .Blood, caps: [] }]
     ffi: Ffi {
-        symbols: ["X*", "egl*", "gl*", "critters_ignore_x_error", "poll", "accept4", "read", "send", "close"]
-        linux: Link { libs: ["X11", "Xfixes", "Xrandr", "EGL", "GLESv2"] }
+        symbols: ["X*", "egl*", "gl*", "critters_ignore_x_error", "critters_survive_x_loss", "critters_ignore_x_loss", "poll", "accept4", "read", "send", "close", "open", "getuid"]
+        linux: Link { libs: ["X11", "Xfixes", "Xrandr", "Xcursor", "EGL", "GLESv2"] }
     }
 }

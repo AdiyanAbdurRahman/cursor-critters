@@ -1,0 +1,27 @@
+namespace critters.mice
+
+test "only devices with a mouse button and no letters count as mice" {
+    assert is_mouse("1f0000 0 0 0 0\n") // a USB mouse
+    assert is_mouse("e520 10000 0 0 0 0\n") // a touchpad
+    assert !is_mouse("1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe\n") // a keyboard
+    assert !is_mouse("1f0000 0 0 0 40000000\n") // a keyboard with a built-in mouse
+    assert !is_mouse("")
+}
+
+priv fn event(kind: u8, code: u16, value: u8) -> Vec<u8> {
+    let b: Vec<u8> = Vec.filled(EVENT_SIZE, 0)
+    b[16] = kind
+    b[18] = (code & 255).to_u8()
+    b[19] = (code >> 8).to_u8()
+    b[20] = value
+    b
+}
+
+test "a click shorter than a frame still counts" {
+    let quick = event(1, 0x110, 1)
+    quick.append_move(event(2, 0, 5))
+    quick.append_move(event(1, 0x110, 0))
+    assert buttons(quick, false, false) == (false, false, true)
+    assert buttons(event(1, 0x111, 1), false, false) == (false, true, true)
+    assert buttons(event(1, 0x111, 0), true, true) == (true, false, false)
+}

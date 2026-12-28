@@ -17,6 +17,7 @@ pub struct Settings {
     pub border: bool = true
     pub home: bool = true
     pub startup: bool = false
+    pub pointer: critters.cursor.Style = .Normal
 }
 
 pub fn Settings.new() -> Settings { Settings { cat: .None, duck: .None, chicken: .None } }

@@ -1,0 +1,58 @@
+/// Pointers that match the character: drawn here, written as a cursor theme, and swapped in through
+/// whatever setting this desktop has.
+namespace critters.cursor
+
+@derive(Copy, Eq, std.Json) pub enum Style { @std.Json(rename_all: "snake_case") Normal, Arrow, Dot }
+
+/// Nominal sizes to offer. A picture is a third bigger than its nominal size.
+priv const SIZES: [u32; 6] = [24, 30, 36, 48, 72, 96]
+
+/// The arrow on a 32-unit square; its tip is the hot spot.
+priv const ARROW: [(f32, f32); 7] = [(5.0, 5.0), (5.0, 23.0), (10.0, 18.6), (13.6, 26.0), (17.6, 24.0), (14.2, 17.0), (20.6, 16.4)]
+
+/// Premultiplied ARGB pixels of one pointer, `size` pixels square.
+priv fn draw(style: Style, color: u32, size: u32) -> Vec<u32> {
+    let points: Vec<math.Vec2> = [math.Vec2.new(p.0, p.1) for p in ARROW]
+    let scale = size.to_f32() / 32.0
+    let out: Vec<u32> = Vec.with_capacity((size * size).to_u64())
+    for row in 0..size {
+        for col in 0..size {
+            let x = (col.to_f32() + 0.5) / scale
+            let y = (row.to_f32() + 0.5) / scale
+            // Distance from the fill's edge, and how far the ink and the white reach past it.
+            let (d, ink, white): (f32, f32, f32) = if style == .Dot { ((x - 16.0).hypot(y - 16.0) - 2.1, 1.0, 1.9) } else { (critters.sketch.distance(points, x, y), 1.4, 3.0) }
+            let paint = critters.critter.mix_color(critters.critter.mix_color(critters.species.WHITE, critters.species.INK, cover(ink - d, scale)), color, cover(-d, scale))
+            out.push(faded(paint, cover(white - d, scale)))
+        }
+    }
+    out
+}
+
+/// How much of a pixel lies inside, given the distance to the edge.
+priv fn cover(inside: f32, scale: f32) -> f32 { std.f32.clamp(inside * scale + 0.5, 0.0, 1.0) }
+
+priv fn faded(color: u32, alpha: f32) -> u32 {
+    let out = std.f32.round(alpha * 255.0).to_u32()
+    for shift in [16u32, 8, 0] { out = out << 8 | std.f32.round(((color >> shift) & 255).to_f32() * alpha).to_u32() }
+    out
+}
+
+/// The whole Xcursor file.
+priv fn encode(style: Style, color: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Xcur")
+    for n in [16u32, 0x10000, SIZES.len().to_u32()] { out.push_u32_le(n) }
+    let at = 16 + 12 * SIZES.len().to_u32()
+    for nominal in SIZES {
+        let size = nominal * 4 / 3
+        for n in [0xfffd0002u32, nominal, at] { out.push_u32_le(n) }
+        at += 36 + size * size * 4
+    }
+    for nominal in SIZES {
+        let size = nominal * 4 / 3
+        let hot = if style == .Dot { size / 2 } else { size * 5 / 32 }
+        for n in [36u32, 0xfffd0002, nominal, 1, size, size, hot, hot, 0] { out.push_u32_le(n) }
+        for pixel in draw(style, color, size) { out.push_u32_le(pixel) }
+    }
+    out.into_vec()
+}

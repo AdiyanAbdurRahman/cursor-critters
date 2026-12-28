@@ -7,6 +7,8 @@ priv const HOME_VIEW: f32 = 4.8
 /// Closer than this, the character and its home share one picture.
 priv const NEAR: f32 = 2.1
 priv const MS: u64 = 1_000_000
+priv const CRITTER_WINDOW: str = "cursor-critters-critter"
+priv const HOME_WINDOW: str = "cursor-critters-home"
 
 /// The home while it is on screen; `t` runs 0..1 as it pops up.
 @derive(Copy) priv struct Spot { bed: critters.follower.Bed, t: f32, closing: bool, wait: f32 }
@@ -17,9 +19,13 @@ pub struct Desktop {
     priv server: critters.link.Server
     priv settings: critters.settings.Settings
     priv program: str
-    /// Wayland hides the pointer, so the GNOME extension at this socket has to say where it is.
-    /// Nothing on X11.
-    priv shell: Option<str>
+    priv finder: critters.finder.Finder
+    /// Where the GNOME extension listens.
+    priv extension: str
+    priv mice: critters.mice.Mice
+    priv pointers: critters.cursor.Pointers
+    /// Readable when someone asks this process to end.
+    priv signals: i32
     priv critter: critters.critter.Critter
     priv follower: Option<critters.follower.Follower>
     priv stage: critters.stage.Stage
@@ -48,22 +54,24 @@ pub struct Desktop {
 }
 
 /// Starts the app. `sockets.app` is free to listen on.
-pub fn start(sockets: critters.link.Sockets, program: str, settings: critters.settings.Settings, wayland: bool) -> Desktop
-needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, std.os.Libc, std.sys.Fs, std.Unsafe }
+pub fn start(sockets: critters.link.Sockets, program: str, settings: critters.settings.Settings) -> Desktop
+needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe }
 fails { critters.display.Error, critters.gl.ShaderError, std.os.Errno } {
     let display = critters.display.open()?
     let density = display.density().to_f32()
     let wide = pixels(settings.size * density, critters.stage.WIDE_VIEW)
     let home = pixels(settings.size * density, HOME_VIEW)
-    let window = display.new_overlay(wide, wide)
-    let home_window = display.new_overlay(home, home)
+    let window = display.new_overlay(CRITTER_WINDOW, wide, wide)
+    let home_window = display.new_overlay(HOME_WINDOW, home, home)
     display.draw_to(window, true)
     let painter = critters.stage.Painter.new()?
     let server = critters.link.listen(sockets.app)?
-    if !wayland { display.grab_shortcut() }
+    let finder = critters.finder.find()
+    if finder is .X11 { display.grab_shortcut() }
     let monitors = display.monitors()
     let app = Desktop {
-        display, painter, server, settings, program: program.clone(), shell: if wayland { .Some(sockets.shell.clone()) } else { .None }
+        display, painter, server, settings, program: program.clone(), finder, extension: sockets.shell.clone()
+        mice: critters.mice.Mice.new(), pointers: critters.cursor.Pointers.new(), signals: -1
         critter: critters.critter.Critter.new(settings.kind, settings.look(), std.perf.now_ns())
         follower: .None
         stage: critters.stage.Stage.new(critters.stage.WIDE_VIEW, settings.size)
@@ -94,13 +102,28 @@ priv fn Desktop.style_stages(mut a: Desktop) {
 
 /// Runs until someone quits it.
 pub fn Desktop.run(mut a: Desktop, open_studio: bool)
-needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe }
+needs { critters.x11.Sys, critters.x11.Cursors, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.Unsafe }
+fails { critters.gl.ShaderError, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer std.sys.Signals.close(move signals) ?? ()
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { a.signals = fd.raw_fd() }
+    // Whatever goes wrong below, the user gets their pointer back.
+    let ended = try a.live(open_studio)
+    a.save_when_settled(true)
+    a.pointers.take_off(a.display)
+    a.finder.close()
+    ended?
+}
+
+priv fn Desktop.live(mut a: Desktop, open_studio: bool)
+needs { critters.x11.Sys, critters.x11.Cursors, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe }
 fails { critters.gl.ShaderError } {
     if open_studio { a.open_studio() }
+    a.dress_pointer()
     let next: u64 = 0
     while !a.quitting {
         let now = std.perf.now_ns()
-        if a.shell is .Some(path) && !a.server.has(.Shell) && critters.link.connect(path) is .Some(peer) {
+        if a.finder is .Extension && !a.server.has(.Shell) && critters.link.connect(a.extension) is .Some(peer) {
             a.server.adopt(peer, .Shell)
             a.server.tell(.Shell, .State { visible: a.settings.visible, kind: a.settings.kind })
         }
@@ -119,7 +142,11 @@ fails { critters.gl.ShaderError } {
             a.vanish()
         }
     }
-    a.save_when_settled(true)
+}
+
+/// Puts on the pointer the user chose, or the usual one while the character is hidden.
+priv fn Desktop.dress_pointer(mut a: Desktop) needs { critters.x11.Sys, critters.x11.Cursors, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    a.pointers.wear(a.display, if a.settings.visible { a.settings.pointer } else { .Normal }, a.settings.look().a)
 }
 
 /// Nanoseconds from one frame to the next: slower while there is little to see.
@@ -133,13 +160,26 @@ priv fn Desktop.pace(a: Desktop, now: u64) -> u64 {
     }
 }
 
-priv fn Desktop.can_see_pointer(a: Desktop) -> bool { a.shell.is_none() || a.server.has(.Shell) }
+priv fn Desktop.can_see_pointer(a: Desktop) -> bool {
+    match a.finder {
+        .X11 | .Hyprland => true
+        .Extension => a.server.has(.Shell)
+        .Kwin | .Capture => a.finder.look_back().is_some()
+        .Blind => false
+    }
+}
 
 /// Handles whatever arrives within `wait_ms`.
 priv fn Desktop.hear(mut a: Desktop, wait_ms: i32) needs { critters.x11.Sys, critters.posix.Sys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     a.display.flush()
-    let messages = a.server.wait(a.display.descriptor(), wait_ms)
+    let messages = a.server.wait([a.display.descriptor(), a.finder.descriptor(), a.signals], wait_ms)
+    // Asked to end, or the screen went away.
+    if critters.posix.readable(a.signals, 0) || critters.posix.is_hung_up(a.display.descriptor()) {
+        a.quitting = true
+        return
+    }
     for m in messages { a.obey(m) }
+    if a.finder.listen() == .Toggle { a.obey(.Toggle) }
     while a.display.next_event() is .Some(e) {
         if e is .Key { symbol, on_root } && on_root && symbol == 'c' { a.change(critters.settings.Settings { visible: !a.settings.visible, ..a.settings }, false) }
     }
@@ -158,14 +198,7 @@ priv fn Desktop.obey(mut a: Desktop, m: critters.link.Message) needs { critters.
             a.server.tell(.Studio, .Settings(a.settings.to_text()))
         }
         .Pointer { x, y, down, width } => {
-            // On scaled screens GNOME counts in bigger units than X11 does.
-            let across: i32 = 1
-            for m in a.monitors { across = std.num.max(across, m.bounds.x + m.bounds.width) }
-            let density = std.f32.clamp(across.to_f32() / width, 1.0, 4.0)
-            if (density - a.density).abs() > 0.01 {
-                a.density = density
-                a.fit_windows()
-            }
+            a.match_density(width)
             a.pointer = .Some(critters.follower.Pointer { x, y, down, clicked: false })
             a.fresh = true
         }
@@ -175,6 +208,17 @@ priv fn Desktop.obey(mut a: Desktop, m: critters.link.Message) needs { critters.
         .OpenStudio => a.open_studio()
         .Quit => { a.quitting = true }
         .AskPointer | .State | .Density | .PointerFound | .Raise => {}
+    }
+}
+
+/// On scaled screens the desktop may count in bigger units than X11 does.
+priv fn Desktop.match_density(mut a: Desktop, width: f32) needs { critters.x11.Sys } {
+    let across: i32 = 1
+    for m in a.monitors { across = std.num.max(across, m.bounds.x + m.bounds.width) }
+    let density = std.f32.clamp(across.to_f32() / std.f32.max(width, 1.0), 1.0, 4.0)
+    if width > 1.0 && (density - a.density).abs() > 0.01 {
+        a.density = density
+        a.fit_windows()
     }
 }
 
@@ -218,11 +262,12 @@ priv fn Desktop.change(mut a: Desktop, s: critters.settings.Settings, from_studi
     if !from_studio { a.server.tell(.Studio, .Settings(s.to_text())) }
 }
 
-priv fn Desktop.save_when_settled(mut a: Desktop, at_once: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn Desktop.save_when_settled(mut a: Desktop, at_once: bool) needs { critters.x11.Sys, critters.x11.Cursors, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(at) = a.changed_at else { return }
     if !at_once && std.perf.now_ns() - at < 300 * MS { return }
     a.changed_at = .None
     try { critters.settings.save(a.settings)? } catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("cursor-critters: could not save $path") }
+    if !at_once { a.dress_pointer() }
 }
 
 /// Takes the character off the screen.
@@ -247,12 +292,21 @@ priv fn Desktop.leave_home(mut a: Desktop) needs { critters.x11.Sys } {
     a.follower = .Some(move f)
 }
 
-/// Where the pointer is now. On GNOME that means asking, and waiting a moment for the answer.
-priv fn Desktop.look_for_pointer(mut a: Desktop) -> Option<critters.follower.Pointer> needs { critters.x11.Sys, critters.posix.Sys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if a.shell.is_none() {
+/// Where the pointer is now.
+priv fn Desktop.look_for_pointer(mut a: Desktop) -> Option<critters.follower.Pointer> needs { critters.x11.Sys, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if a.finder is .X11 {
         let p = a.display.pointer()
         return .Some(critters.follower.Pointer { x: p.x.to_f32() / a.density, y: p.y.to_f32() / a.density, down: p.down, clicked: false })
     }
+    if !(a.finder is .Extension) {
+        let _ = a.finder.listen()
+        let .Some(at) = a.finder.look() else { return .None }
+        a.match_density(at.width)
+        a.mice.listen()
+        // X11 knows about buttons too, but only over its own windows.
+        return .Some(critters.follower.Pointer { x: at.x, y: at.y, down: a.mice.any_down() || a.display.pointer().down, clicked: a.mice.take_click() })
+    }
+    // The extension answers when asked; give it a moment.
     a.fresh = false
     a.server.tell(.Shell, .AskPointer)
     let give_up = std.perf.now_ns() + 8 * MS
@@ -281,12 +335,16 @@ priv fn Desktop.bed(a: Desktop, x: f32, y: f32) -> Option<critters.follower.Bed>
 }
 
 priv fn Desktop.frame(mut a: Desktop, now: u64)
-needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe }
+needs { critters.x11.Sys, critters.x11.Cursors, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe }
 fails { critters.gl.ShaderError } {
     if now - a.checked > 3000 * MS {
         // Panels and screens change, and new windows open on top.
         a.checked = now
         a.monitors = a.display.monitors()
+        a.finder.measure()
+        a.pointers.renew(a.display)
+        critters.host.leave_plain([CRITTER_WINDOW, HOME_WINDOW])
+        if !(a.finder is .X11 | .Extension) { a.mice.refresh() }
         if a.spot.is_some() { a.display.raise(a.home_window) }
         if a.shown { a.display.raise(a.window) }
     }
@@ -299,7 +357,7 @@ fails { critters.gl.ShaderError } {
     let .Some(f) = std.mem.replace(mut a.follower, .None) else { return }
     let elapsed = std.f32.min(0.25, (now - a.last_frame).to_f32() / 1.0e9)
     a.last_frame = now
-    let clicked = p.down && !a.was_down
+    let clicked = p.clicked || p.down && !a.was_down
     a.was_down = p.down
     let tuning = critters.follower.Tuning { scale: a.settings.size, gap: a.settings.gap, speed: a.settings.speed, rest_after: a.settings.rest_after, bed: a.bed(f.x, f.y) }
     // A slow computer takes several small steps per picture, so it still keeps up with the pointer.
@@ -319,6 +377,9 @@ fails { critters.gl.ShaderError } {
     a.follower = .Some(move f)
     a.show_character(at.0, at.1)?
 }
+
+/// Looks after a window that has just appeared, once the desktop knows it.
+priv fn Desktop.check_soon(mut a: Desktop) { a.checked = a.last_frame - 2900 * MS }
 
 /// Moves a window so world point (0, 0, 0) lands on screen point (x, y).
 priv fn Desktop.place(a: Desktop, w: critters.display.Window, mut s: critters.stage.Stage, x: f32, y: f32) needs { critters.x11.Sys } {
@@ -342,6 +403,7 @@ priv fn Desktop.show_character(mut a: Desktop, x: f32, y: f32) needs { critters.
     if !a.shown {
         a.shown = true
         a.display.show(a.window)
+        a.check_soon()
     }
     a.display.present(a.window)
 }
@@ -357,7 +419,7 @@ priv fn clear() needs { critters.gl.Gl } {
 priv fn Desktop.show_home(mut a: Desktop, mut f: critters.follower.Follower, dt: f32) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } fails { critters.gl.ShaderError } {
     let going = !(f.mode is .Follow | .Exit)
     if going && f.bed is .Some(bed) && (if a.spot is .Some(old) { old.closing } else { true }) {
-        let t = if a.spot is .Some(old) { old.t } else { a.display.show(a.home_window); 0.0 }
+        let t = if a.spot is .Some(old) { old.t } else { a.display.show(a.home_window); a.check_soon(); 0.0 }
         a.spot = .Some(Spot { bed, t, closing: false, wait: 0.0 })
     }
     let .Some(spot) = a.spot else { a.stage.home = .None; return }

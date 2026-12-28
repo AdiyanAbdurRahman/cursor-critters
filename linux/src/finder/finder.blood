@@ -1,0 +1,142 @@
+/// Finds the pointer. X11 simply tells; Wayland hides it from apps, so each kind of desktop needs its
+/// own way of asking.
+namespace critters.finder
+
+/// Where the pointer is on a desktop this wide, in the desktop's own units.
+@derive(Copy) pub struct Sight { pub x: f32, pub y: f32, pub width: f32 }
+
+pub enum Finder {
+    X11
+    /// The GNOME extension calls the app itself, over the link.
+    Extension
+    Hyprland { socket: str, width: f32 }
+    Kwin { bus: Bus, seen: Option<Sight> }
+    Capture { screens: Capture }
+    /// This desktop won't say.
+    Blind
+}
+
+/// Something `Finder.listen` noticed besides the pointer.
+@derive(Copy, Eq) pub enum Wish { None, Toggle }
+
+/// What KDE's window manager runs for us. Its timer keeps fast mice from flooding the bus.
+priv const KWIN_SCRIPT: str = r#"
+const timer = new QTimer();
+timer.interval = 8;
+timer.singleShot = true;
+let waiting = false;
+function tell() {
+    const at = workspace.cursorPos;
+    callDBus('NAME', '/critters', 'cursor.critters', 'Pointer', at.x, at.y, workspace.virtualScreenSize.width);
+    waiting = false;
+    timer.start();
+}
+timer.timeout.connect(() => { if (waiting) tell(); });
+workspace.cursorPosChanged.connect(() => { if (timer.active) waiting = true; else tell(); });
+registerShortcut('Cursor Critters', 'Show or hide Cursor Critters', 'Ctrl+Alt+C', () => callDBus('NAME', '/critters', 'cursor.critters', 'Toggle'));
+tell();
+"#
+
+/// Picks the way that works here.
+pub fn find() -> Finder needs { critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let .Some(screen) = std.sys.Env.var("WAYLAND_DISPLAY") else { return .X11 }
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    match critters.host.current() {
+        .Gnome => .Extension
+        .Hyprland => .Hyprland { socket: critters.host.hyprland_socket(), width: 1.0 }
+        .Kde => match open_kwin(runtime) { .Some(bus) => .Kwin { bus, seen: .None }, .None => .Blind }
+        .Sway | .Xfce | .Cinnamon | .Mate | .Other => match open_capture(if screen.starts_with("/") { screen } else { "$runtime/$screen" }) { .Some(screens) => .Capture(screens), .None => .Blind }
+    }
+}
+
+priv fn open_kwin(runtime: str) -> Option<Bus> needs { critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let bus = open_bus(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "") ?? return .None
+    let path = "$runtime/cursor-critters-kwin.js"
+    std.sys.write_text(path, KWIN_SCRIPT.replace("NAME", bus.name)) ?? return .None
+    // One from an app that crashed would keep talking to nobody.
+    let _ = ask(mut bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", [.Text("cursor-critters")])
+    let loaded = ask(mut bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", [.Text(path), .Text("cursor-critters")])
+    let _ = post(mut bus, Envelope { kind: CALL, to: "org.kde.KWin", path: "/Scripting", interface: "org.kde.kwin.Scripting", member: "start" }, [])
+    if loaded.is_none() { return .None }
+    .Some(bus)
+}
+
+/// Takes in news, so that the descriptor falls quiet again.
+pub fn Finder.listen(mut f: Finder) -> Wish needs { critters.posix.Sys } {
+    let wish: Wish = .None
+    f = match move f {
+        .Kwin { bus, seen } => {
+            let latest = seen
+            for call in take_calls(mut bus) {
+                if call.member == "Toggle" { wish = .Toggle }
+                if call.member == "Pointer" && call.numbers.len() == 3 { latest = .Some(Sight { x: call.numbers[0], y: call.numbers[1], width: std.f32.max(call.numbers[2], 1.0) }) }
+            }
+            if bus.lost { .Blind } else { .Kwin { bus, seen: latest } }
+        }
+        .Capture(c) => {
+            let _ = read_capture(mut c, 0, 0)
+            if c.lost { .Blind } else { .Capture(c) }
+        }
+        .X11 => .X11
+        .Extension => .Extension
+        .Hyprland { socket, width } => .Hyprland { socket, width }
+        .Blind => .Blind
+    }
+    wish
+}
+
+/// Where the pointer is. Nothing for X11 and GNOME, which are asked elsewhere.
+pub fn Finder.look(f: Finder) -> Option<Sight> needs { critters.posix.Sys, std.os.Libc } {
+    if f is .Hyprland { socket, width } { ask_hyprland(socket, width) } else { f.look_back() }
+}
+
+/// The last position that was pushed to us, without asking for a new one.
+pub fn Finder.look_back(f: Finder) -> Option<Sight> {
+    match f {
+        .Kwin { seen, .. } => seen
+        .Capture(c) => if c.seen is .Some(at) { .Some(Sight { x: at.0, y: at.1, width: desktop_width(c) }) } else { .None }
+        .X11 | .Extension | .Hyprland | .Blind => .None
+    }
+}
+
+pub fn Finder.descriptor(f: Finder) -> i32 {
+    match f { .Kwin { bus, .. } => bus.fd, .Capture(c) => c.fd, .X11 | .Extension | .Hyprland | .Blind => -1 }
+}
+
+/// Undoes what `find` set up on the desktop.
+pub fn Finder.close(mut f: Finder) needs { critters.posix.Sys } {
+    if f is .Kwin { .. } {
+        f = match move f {
+            .Kwin { bus, seen } => { let _ = ask(mut bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", [.Text("cursor-critters")]); .Kwin { bus, seen } }
+            .X11 | .Extension | .Hyprland | .Capture | .Blind => .Blind
+        }
+    }
+}
+
+/// Measures the desktop again, now and then, as screens come and go.
+pub fn Finder.measure(mut f: Finder) needs { critters.posix.Sys, std.os.Libc } {
+    if f is .Hyprland { .. } {
+        f = match move f {
+            .Hyprland { socket, .. } => { let width = hyprland_width(socket); .Hyprland { socket, width } }
+            .X11 | .Extension | .Kwin | .Capture | .Blind => .Blind
+        }
+    }
+}
+
+priv fn ask_hyprland(socket: str, width: f32) -> Option<Sight> needs { critters.posix.Sys, std.os.Libc } {
+    let parts = critters.host.ask_hyprland(socket, "cursorpos").split(",")
+    if parts.len() != 2 { return .None }
+    let x = std.num.parse_f64(parts[0].trim()) ?? return .None
+    let y = std.num.parse_f64(parts[1].trim()) ?? return .None
+    .Some(Sight { x: x.to_f32(), y: y.to_f32(), width })
+}
+
+/// The parts of `monitors` that say how far the desktop reaches.
+@derive(std.Json, Copy) priv struct HyprlandMonitor { x: f64, width: f64, height: f64, scale: f64, transform: u32 }
+
+priv fn hyprland_width(socket: str) -> f32 needs { critters.posix.Sys, std.os.Libc } {
+    let monitors: Vec<HyprlandMonitor> = std.json.decode<Vec<HyprlandMonitor>>(critters.host.ask_hyprland(socket, "j/monitors")) ?? []
+    let widest: f64 = 1.0
+    for m in monitors { widest = std.f64.max(widest, m.x + (if m.transform % 2 == 1 { m.height } else { m.width }) / std.f64.max(m.scale, 0.1)) }
+    widest.to_f32()
+}

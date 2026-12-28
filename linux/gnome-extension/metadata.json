@@ -3,5 +3,5 @@
   "name": "Cursor Critters",
   "description": "Lets Cursor Critters see where the pointer is, and adds its menu and shortcut. Does nothing while the app is closed.",
   "shell-version": ["48", "49", "50", "51"],
-  "url": "https://github.com/nadidazwad/cursor-critters"
+  "url": "https://github.com/AdiyanAbdurRahman/cursor-critters"
 }

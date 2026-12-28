@@ -43,7 +43,7 @@ priv fn draw() needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, std.sy
     let width = CELL * across
     let height = (list.len().to_i32() + across - 1) / across * CELL
     let d = critters.display.open()?
-    d.draw_to(d.new_overlay(16, 16), false)
+    d.draw_to(d.new_overlay("cursor-critters-sheet", 16, 16), false)
     let color = critters.gl.new_texture()
     critters.gl.Gl.bind_texture(critters.gl.TEXTURE_2D, color)
     critters.gl.Gl.tex_image(critters.gl.TEXTURE_2D, 0, critters.gl.RGBA8.to_i32(), width, height, 0, critters.gl.RGBA, critters.gl.UNSIGNED_BYTE, .None)

@@ -11,7 +11,7 @@ Cursor Critters: a cartoon cat, duck or chicken that follows your pointer.
   cursor-critters quit       close it
 """
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let word = std.sys.Env.arg(0) ?? ""
     let ask: Option<critters.link.Message> = match word {
         "" | "studio" => .Some(.OpenStudio)
@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         _ => { std.sys.Stdio.eprintln(USAGE); return 2 }
     }
     let .Some(sockets) = critters.link.sockets() else { return complain("XDG_RUNTIME_DIR is not set, so this is not a desktop session") }
-    provide { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.Unsafe } {
+    provide { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, critters.x11.Cursors, std.os.Libc, std.Unsafe } {
         if critters.link.connect(sockets.app) is .Some(app) {
             if word == "window" { return show_studio(move app) }
             if ask is .Some(m) { app.send(m) }
@@ -42,7 +42,7 @@ priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
 /// The studio's process, started by the app.
 priv fn show_studio(move app: critters.link.Peer) -> u8 needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.sys.Stdio, std.sys.Env } {
     try {
-        let studio = critters.studio.open(move app, (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME"))?
+        let studio = critters.studio.open(move app, critters.host.current(), std.sys.Env.var("WAYLAND_DISPLAY").is_some())?
         studio.run()?
         0
     } catch {
@@ -52,17 +52,17 @@ priv fn show_studio(move app: critters.link.Peer) -> u8 needs { critters.x11.Sys
 }
 
 priv fn run(sockets: critters.link.Sockets, open_studio: bool) -> u8
-needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.Unsafe, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let wayland = std.sys.Env.var("WAYLAND_DISPLAY").is_some()
+needs { critters.x11.Sys, critters.x11.Cursors, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.Unsafe, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let program = std.sys.Process.self_path() ?? "cursor-critters"
     try {
-        let app = critters.desktop.start(sockets, program, critters.settings.load() ?? critters.settings.Settings.new(), wayland)?
+        let app = critters.desktop.start(sockets, program, critters.settings.load() ?? critters.settings.Settings.new())?
         app.run(open_studio)?
         let _ = std.sys.Fs.remove(sockets.app) ?? ()
         0
     } catch {
         critters.display.Error { reason } => complain(reason)
         critters.gl.ShaderError { log } => complain("this graphics driver refused a shader: $log")
+        std.sys.IoError { .. } => complain("could not watch for signals")
         std.os.Errno { code } => complain("could not listen on ${sockets.app} (error $code)")
     }
 }

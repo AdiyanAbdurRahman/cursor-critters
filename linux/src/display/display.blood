@@ -50,6 +50,8 @@ pub fn open() -> Display needs { critters.x11.Sys, critters.gl.Egl } fails { Err
     let .Some(x) = critters.x11.Sys.open(.None) else { fail Error { reason: "no X11 display. On Wayland, XWayland has to be running" } }
     // A window that vanished or a shortcut someone else owns is no reason to quit.
     let _ = critters.x11.Sys.set_error_handler(critters.x11.Sys.ignore_error())
+    let _ = critters.x11.Sys.set_loss_handler(critters.x11.Sys.ignore_loss())
+    critters.x11.Sys.set_exit_handler(x, critters.x11.Sys.survive_loss(), 0)
     let root = critters.x11.Sys.root(x)
     let visual = critters.x11.VisualInfo {}
     if critters.x11.Sys.match_visual(x, critters.x11.Sys.screen(x), 32, 4, mut visual) == 0 { fail Error { reason: "this display has no transparent windows" } }
@@ -83,9 +85,16 @@ priv fn Display.new_window(d: Display, at: Rect, attributes: critters.x11.Window
     Window { id, surface: critters.gl.Egl.create_surface(d.egl, d.config, id, .None) }
 }
 
+/// Lets window managers tell our windows apart.
+priv fn Display.set_class(d: Display, w: Window, name: str) needs { critters.x11.Sys } {
+    let class = "$name\0$name\0"
+    let _ = critters.x11.Sys.change_text(d.x, w.id, 67, 31, 8, 0, class, class.len().to_i32())
+}
+
 /// A window above everything that clicks pass straight through. Starts hidden.
-pub fn Display.new_overlay(d: Display, width: i32, height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
+pub fn Display.new_overlay(d: Display, name: str, width: i32, height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
     let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { override_redirect: 1 })
+    d.set_class(w, name)
     let nowhere = critters.x11.Sys.create_region(d.x, 0, 0)
     critters.x11.Sys.set_shape(d.x, w.id, 2, 0, 0, nowhere)
     critters.x11.Sys.destroy_region(d.x, nowhere)
@@ -98,8 +107,7 @@ pub fn Display.new_window_titled(d: Display, title: str, width: i32, height: i32
     let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { event_mask: 0x20000 | 0x1 | 0x4 | 0x8 | 0x20 | 0x40 })
     let _ = critters.x11.Sys.change_property(d.x, w.id, critters.x11.Sys.intern_atom(d.x, c"WM_PROTOCOLS", 0), 4, 32, 0, [d.close_atom], 1)
     let _ = critters.x11.Sys.change_text(d.x, w.id, 39, 31, 8, 0, title, title.len().to_i32())
-    let class = "cursor-critters\0cursor-critters\0"
-    let _ = critters.x11.Sys.change_text(d.x, w.id, 67, 31, 8, 0, class, class.len().to_i32())
+    d.set_class(w, "cursor-critters")
     let hints: [u64; 18] = [0; 18]
     hints[0] = 16
     hints[5] = least_width.to_u64()
@@ -138,6 +146,32 @@ pub fn Display.focus(d: Display, w: Window) needs { critters.x11.Sys } {
 
 pub fn Display.set_cursor(d: Display, w: Window, cursor: Cursor) needs { critters.x11.Sys } {
     let _ = critters.x11.Sys.define_cursor(d.x, w.id, critters.x11.Sys.create_font_cursor(d.x, match cursor { .Arrow => 68, .Hand => 60 }))
+}
+
+priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) catch { std.Malformed { .. } => c"" } }
+
+/// Loads a pointer from a file and lets it answer to `name`.
+pub fn Display.load_pointer(d: Display, path: str, name: str) -> u64 needs { critters.x11.Cursors } {
+    provide { std.mem.Arena } {
+        let cursor = critters.x11.Cursors.load_file(d.x, c_text(path))
+        if cursor != 0 { critters.x11.Cursors.set_name(d.x, cursor, c_text(name)) }
+        cursor
+    }
+}
+
+/// The user's own pointer of this name.
+pub fn Display.usual_pointer(d: Display, name: str) -> u64 needs { critters.x11.Cursors } {
+    provide { std.mem.Arena } { critters.x11.Cursors.load_named(d.x, c_text(name)) }
+}
+
+/// Puts `cursor` in every window that shows the pointer called `name`.
+pub fn Display.replace_pointer(d: Display, cursor: u64, name: str) needs { critters.x11.Cursors } {
+    if cursor == 0 { return }
+    provide { std.mem.Arena } { critters.x11.Cursors.replace_by_name(d.x, cursor, c_text(name)) }
+}
+
+pub fn Display.set_root_pointer(d: Display, cursor: u64) needs { critters.x11.Sys } {
+    if cursor != 0 { let _ = critters.x11.Sys.define_cursor(d.x, d.root, cursor) }
 }
 
 /// Points OpenGL at `w`. With `wait`, `present` keeps pace with the screen.

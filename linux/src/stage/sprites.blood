@@ -35,23 +35,6 @@ priv fn outline(kind: SpriteKind) -> Vec<math.Vec2> {
     out
 }
 
-/// Distance to a closed outline, negative inside.
-priv fn outline_distance(points: [math.Vec2], x: f32, y: f32) -> f32 {
-    let nearest: f32 = 1.0e9
-    let inside = false
-    let j = points.len() - 1
-    for i in 0..points.len() {
-        let (a, b) = (points[j], points[i])
-        let (ex, ey) = (b.x - a.x, b.y - a.y)
-        let t = std.f32.clamp(((x - a.x) * ex + (y - a.y) * ey) / std.f32.max(ex * ex + ey * ey, 1e-6), 0.0, 1.0)
-        let (dx, dy) = (x - a.x - ex * t, y - a.y - ey * t)
-        nearest = std.f32.min(nearest, dx * dx + dy * dy)
-        if (a.y > y) != (b.y > y) && x < ex * (y - a.y) / ey + a.x { inside = !inside }
-        j = i
-    }
-    if inside { -nearest.sqrt() } else { nearest.sqrt() }
-}
-
 /// An inked shape as RGBA rows, top first.
 priv fn sprite_image(kind: SpriteKind) -> Vec<u8> {
     let (fill, ink_width): (u32, f32) = match kind { .Star => (0xffd23e, 9.0), .Heart => (0xff6b86, 9.0), .Zed => (0x8fd0ff, 9.0), .Puff => (0xffffff, 7.0), .Straw => (0xf5cf62, 7.0) }
@@ -63,7 +46,7 @@ priv fn sprite_image(kind: SpriteKind) -> Vec<u8> {
             let y = row.to_f32() - 63.5
             let d = if kind == .Puff {
                 std.f32.min((x + 20.0).hypot(y - 8.0) - 24.0, std.f32.min((x - 20.0).hypot(y - 10.0) - 22.0, x.hypot(y + 12.0) - 26.0))
-            } else { outline_distance(points, x, y) }
+            } else { critters.sketch.distance(points, x, y) }
             let color = critters.critter.mix_color(critters.species.INK, fill, std.f32.clamp(0.5 - d, 0.0, 1.0))
             for shift in [16u32, 8, 0] { out.push(((color >> shift) & 255).to_u8()) }
             out.push((std.f32.clamp(ink_width + 0.5 - d, 0.0, 1.0) * 255.0).to_u8())

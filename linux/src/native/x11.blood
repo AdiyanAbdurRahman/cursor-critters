@@ -58,6 +58,14 @@ pub struct MonitorInfo {
 @c_fn("critters_ignore_x_error")
 priv fn ignore_x_error(_display: u64, _event: u64) -> i32 { 0 }
 
+/// When the display goes away, Xlib calls these two. Its own ones end the program at once, before it
+/// could put the pointer back.
+@c_fn("critters_ignore_x_loss")
+priv fn ignore_x_loss(_display: u64) -> i32 { 0 }
+
+@c_fn("critters_survive_x_loss")
+priv fn survive_x_loss(_display: u64, _data: u64) {}
+
 pub extern service Sys {
     @c_symbol("critters_ignore_x_error") fn ignore_error() -> std.ffi.CFn<fn(u64, u64) -> i32>;
     fn open(name: Option<std.ffi.CStr>) -> Option<Display> = "XOpenDisplay";
@@ -88,10 +96,22 @@ pub extern service Sys {
     fn lookup_keysym(@ptr mut event: [u64], index: i32) -> u64 = "XLookupKeysym";
     fn grab_key(d: Display, keycode: i32, modifiers: u32, w: u64, owner_events: i32, pointer_mode: i32, keyboard_mode: i32) -> i32 = "XGrabKey";
     fn set_error_handler(handler: std.ffi.CFn<fn(u64, u64) -> i32>) -> u64 = "XSetErrorHandler";
+    fn set_loss_handler(handler: std.ffi.CFn<fn(u64) -> i32>) -> u64 = "XSetIOErrorHandler";
+    @c_symbol("critters_ignore_x_loss") fn ignore_loss() -> std.ffi.CFn<fn(u64) -> i32>;
+    fn set_exit_handler(d: Display, handler: std.ffi.CFn<fn(u64, u64)>, data: u64) = "XSetIOErrorExitHandler";
+    @c_symbol("critters_survive_x_loss") fn survive_loss() -> std.ffi.CFn<fn(u64, u64)>;
     fn create_font_cursor(d: Display, shape: u32) -> u64 = "XCreateFontCursor";
     fn define_cursor(d: Display, w: u64, cursor: u64) -> i32 = "XDefineCursor";
     fn create_region(d: Display, rects: u64, n: i32) -> u64 = "XFixesCreateRegion";
     fn set_shape(d: Display, w: u64, kind: i32, x: i32, y: i32, shape: u64) = "XFixesSetWindowShapeRegion";
     fn destroy_region(d: Display, shape: u64) = "XFixesDestroyRegion";
     fn get_monitors(d: Display, w: u64, active: i32, @ptr mut n: [i32]) -> Option<std.ffi.Ptr<MonitorInfo>> = "XRRGetMonitors";
+}
+
+/// Pointers: libXcursor, and the part of XFixes that swaps them.
+pub extern service Cursors {
+    fn load_file(d: Display, path: std.ffi.CStr) -> u64 = "XcursorFilenameLoadCursor";
+    fn load_named(d: Display, name: std.ffi.CStr) -> u64 = "XcursorLibraryLoadCursor";
+    fn set_name(d: Display, cursor: u64, name: std.ffi.CStr) = "XFixesSetCursorName";
+    fn replace_by_name(d: Display, cursor: u64, name: std.ffi.CStr) = "XFixesChangeCursorByName";
 }

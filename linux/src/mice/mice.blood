@@ -1,0 +1,102 @@
+/// Mouse buttons, read from the mice themselves. Wayland desktops other than GNOME don't tell apps
+/// about clicks elsewhere, so this fills in where the user has allowed it. Keyboards are never opened.
+namespace critters.mice
+
+priv const LEFT: u64 = 0x110
+priv const RIGHT: u64 = 0x111
+/// `struct input_event` on 64-bit Linux.
+priv const EVENT_SIZE: u64 = 24
+
+priv struct Mouse { name: str, fd: i32, left: bool, right: bool }
+
+pub struct Mice { priv open: Vec<Mouse>, priv clicked: bool }
+
+pub fn Mice.new() -> Mice { Mice { open: [], clicked: false } }
+
+/// Opens mice that appeared since last time.
+pub fn Mice.refresh(mut m: Mice) needs { critters.posix.Sys, std.sys.Fs } {
+    let entries = std.sys.Fs.list("/dev/input") ?? []
+    for e in entries {
+        if !e.name.starts_with("event") || has(m, e.name) { continue }
+        let keys = std.sys.Fs.read_text("/sys/class/input/${e.name}/device/capabilities/key") ?? ""
+        if !is_mouse(keys) { continue }
+        let fd = open_device("/dev/input/${e.name}")
+        if fd >= 0 { m.open.push(Mouse { name: e.name.clone(), fd, left: false, right: false }) }
+    }
+}
+
+priv fn has(m: Mice, name: str) -> bool {
+    for one in m.open { if one.name == name { return true } }
+    false
+}
+
+priv fn open_device(path: str) -> i32 needs { critters.posix.Sys } {
+    provide { std.mem.Arena } {
+        // Read only, without blocking, and not passed on to other programs.
+        critters.posix.Sys.open(std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"" }, 0x80800)
+    }
+}
+
+/// Whether a device has a left button but no letter keys. The kernel lists keys as hexadecimal words,
+/// the highest first.
+priv fn is_mouse(keys: str) -> bool {
+    let words = keys.trim().split(" ")
+    has_key(words, LEFT) && !has_key(words, 30)
+}
+
+priv fn has_key(words: [str], key: u64) -> bool {
+    let from_end = key / 64 + 1
+    if words.len() < from_end { return false }
+    let word: u64 = 0
+    for c in std.bytes.of_str(words[words.len() - from_end]) { word = word << 4 | (if c >= 'a' { c - 87 } else { c - '0' }).to_u64() }
+    word >> (key % 64) & 1 == 1
+}
+
+/// Reads what the mice sent, and forgets those that were unplugged.
+pub fn Mice.listen(mut m: Mice) needs { critters.posix.Sys } {
+    let chunk: Vec<u8> = Vec.filled(EVENT_SIZE * 64, 0)
+    for i in 0..m.open.len() {
+        while true {
+            let n = critters.posix.Sys.read(m.open[i].fd, mut chunk)
+            if n <= 0 {
+                if critters.posix.is_hung_up(m.open[i].fd) {
+                    let _ = critters.posix.Sys.close(m.open[i].fd)
+                    m.open[i].fd = -1
+                }
+                break
+            }
+            let (left, right, clicked) = buttons(chunk[0..n.to_u64()], m.open[i].left, m.open[i].right)
+            m.open[i].left = left
+            m.open[i].right = right
+            if clicked { m.clicked = true }
+        }
+    }
+    m.open.retain({ one => one.fd >= 0 })
+}
+
+/// The state of both buttons after some events, and whether either was pressed among them.
+priv fn buttons(events: [u8], left: bool, right: bool) -> (bool, bool, bool) {
+    let state = (left, right, false)
+    let at: u64 = 0
+    while at + EVENT_SIZE <= events.len() {
+        let code = events[at + 18].to_u64() | events[at + 19].to_u64() << 8
+        let down = events[at + 20] == 1
+        if events[at + 16] == 1 && (code == LEFT || code == RIGHT) {
+            state = (if code == LEFT { down } else { state.0 }, if code == RIGHT { down } else { state.1 }, state.2 || down)
+        }
+        at += EVENT_SIZE
+    }
+    state
+}
+
+pub fn Mice.any_down(m: Mice) -> bool {
+    for one in m.open { if one.left || one.right { return true } }
+    false
+}
+
+/// Whether a button went down since the last call, even if it is up again.
+pub fn Mice.take_click(mut m: Mice) -> bool {
+    let was = m.clicked
+    m.clicked = false
+    was
+}

@@ -14,6 +14,9 @@ priv const HAT_NAMES: [str; 6] = ["Nothing", "Flower", "Ribbon", "Party hat", "C
 priv const GLASSES: [critters.species.Glasses; 3] = [.Nothing, .Round, .Shades]
 priv const GLASSES_NAMES: [str; 3] = ["Nothing", "Round glasses", "Sunglasses"]
 
+priv const POINTERS: [critters.cursor.Style; 3] = [.Normal, .Arrow, .Dot]
+priv const POINTER_NAMES: [str; 3] = ["Normal arrow", "Sticker arrow", "Small dot"]
+
 priv const ACTIONS: [Action; 7] = [.Stand, .Walk, .Run, .Tap, .Grab, .Rest, .Sleep]
 
 priv fn action_name(a: Action, kind: critters.species.Kind) -> str {
@@ -88,7 +91,7 @@ priv fn draw_notice(mut s: Studio, a: critters.ui.Area) needs { critters.gl.Gl }
     s.canvas.fill(box, 14.0, YOLK)
     s.canvas.text(.Label, box.x + 18.0, box.y + 28.0, INK, "Your critter can't see the pointer yet")
     let y = box.y + 50.0
-    let advice = if s.gnome { "Turn on the Cursor Critters extension in GNOME's Extensions app. If you just installed it, log out and back in first." } else { "Wayland hides the pointer from apps, and only GNOME has an extension for this so far. In an X11 session it works on any desktop." }
+    let advice = if s.host == .Gnome { "Turn on the Cursor Critters extension in GNOME's Extensions app. If you just installed it, log out and back in first." } else { "Move the mouse once. If this stays, your desktop doesn't tell apps where the pointer is. An X11 session always does." }
     for line in s.canvas.wrap(.Hint, box.width - 36.0, advice) {
         s.canvas.text(.Hint, box.x + 18.0, y, INK, line)
         y += 18.0
@@ -279,8 +282,24 @@ priv fn draw_desk(mut s: Studio, x: f32, start: f32, width: f32) -> f32 needs { 
     let (rest_after, y4) = draw_range(mut s, x, y3, width, "Rest after", "${o.rest_after.to_u32()} seconds", "Sits down after this long without mouse movement. Bedtime comes a little later.", o.rest_after, 3.0, 60.0, 1.0)
     let (home, y5) = draw_check(mut s, x, y4, width, "Goes home to sleep", "A house or nest pops up at the bottom left of the screen. Off, it sleeps where it is.", o.home)
     let (opacity, y6) = draw_range(mut s, x, y5, width, "Visibility", "${std.f32.round(o.opacity * 100.0).to_u32()}%", "", o.opacity, 0.3, 1.0, 0.05)
-    let (border, y7) = draw_check(mut s, x, y6, width, "White sticker border", "Turn off for just the drawing.", o.border)
+    let pointer = o.pointer
+    let after = y6
+    // Some Wayland desktops have no setting for this.
+    if !s.wayland || s.host != .Other {
+        let end = draw_label(s, x, y6, width, "Pointer", "", "The sticker arrow replaces the normal arrow. The small dot also stays a dot over text and links. Everything goes back to normal when you hide the character or quit.")
+        let (picked, tall) = draw_chips(mut s, x, end + 6.0, width, POINTER_NAMES, index_of(POINTERS, o.pointer))
+        if picked is .Some(i) { pointer = POINTERS[i] }
+        after = draw_rule(s, x, end + 6.0 + tall, width)
+    }
+    let (border, y7) = draw_check(mut s, x, after, width, "White sticker border", "Turn off for just the drawing.", o.border)
     let (startup, y8) = draw_check(mut s, x, y7, width, "Start when you log in", "Opens quietly, without this window.", o.startup)
-    change(mut s, critters.settings.Settings { size, speed, gap, rest_after, home, opacity, border, startup, ..o })
-    draw_label(s, x, y8, width, "Quick hide", "Ctrl + Alt + C", "Shows or hides the character from anywhere. Closing this window keeps it running.")
+    change(mut s, critters.settings.Settings { size, speed, gap, rest_after, home, opacity, border, startup, pointer, ..o })
+    let shortcut = !s.wayland || s.host is .Gnome | .Kde
+    let hint = if shortcut { "Shows or hides the character from anywhere. Closing this window keeps it running." } else { "Give the command \"cursor-critters toggle\" a key in your desktop's settings to show or hide the character from anywhere." }
+    let y9 = draw_rule(s, x, draw_label(s, x, y8, width, "Quick hide", if shortcut { "Ctrl + Alt + C" } else { "" }, hint), width)
+    let quit = "Quit Cursor Critters"
+    let w = s.canvas.text_width(.Link, quit)
+    if was_clicked(mut s, critters.ui.area(x - 6.0, y9 - 4.0, w + 12.0, 24.0)) { s.quit_all = true }
+    s.canvas.text(.Link, x, y9 + 14.0, 0xc62f45, quit)
+    y9 + 20.0
 }

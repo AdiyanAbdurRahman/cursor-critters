@@ -29,22 +29,37 @@ The app reads your pointer position and whether a mouse button is down, so the c
 
 ## Linux
 
-This fork adds a Linux version, rewritten in [Blood](https://blood-lang.org), in [`linux/`](linux). It has the same characters, studio and habits, except that it can't restyle the pointer.
+There is a separate Linux version in [`linux/`](linux), written in [Blood](https://blood-lang.org), with the same characters, studio, habits and pointers.
 
-It runs on GNOME with Wayland, and on any desktop in an X11 session. Wayland hides the pointer from apps, so on GNOME a small extension tells it where the pointer is. Other Wayland desktops aren't supported yet.
+![The studio on Linux, and characters on GNOME, KDE and Hyprland](docs/linux.jpg)
 
-You need Blood 0.0.25, Clang 16 or newer, and the development files for X11, Xfixes, Xrandr, EGL and OpenGL ES:
+| Desktop | Follows you | Pointer styles | Ctrl + Alt + C |
+|---|---|---|---|
+| Any X11 session | Yes | Yes | Yes |
+| GNOME | Yes, with the extension that comes with it | Yes | Yes |
+| KDE Plasma | Yes | Yes | Yes |
+| Hyprland, Sway | Yes | Yes | Bind a key to `cursor-critters toggle` |
+| labwc, COSMIC | Yes | No | Bind a key to `cursor-critters toggle` |
+
+Other Wayland desktops work if they offer `ext-image-copy-capture`, which reports where the pointer is.
+
+You need Blood 0.0.25, Clang 16 or newer, and a few development packages:
 
     # Fedora
-    sudo dnf install clang libX11-devel libXfixes-devel libXrandr-devel libglvnd-devel
+    sudo dnf install clang libX11-devel libXfixes-devel libXrandr-devel libXcursor-devel libglvnd-devel
     # Debian and Ubuntu
-    sudo apt install clang libx11-dev libxfixes-dev libxrandr-dev libegl-dev libgles-dev
+    sudo apt install clang libx11-dev libxfixes-dev libxrandr-dev libxcursor-dev libegl-dev libgles-dev
 
 Then build and install it for your user:
 
     linux/install.sh
 
-On GNOME, log out and back in once. Open Cursor Critters from your apps, or use the paw in the top bar. `linux/install.sh --uninstall` removes it.
+On GNOME, log out and back in once. `linux/install.sh --uninstall` removes it.
+
+On Wayland desktops other than GNOME, characters see clicks only over X11 programs. To let them see every click, allow reading mice, but not keyboards:
+
+    sudo cp linux/70-cursor-critters.rules /etc/udev/rules.d/
+    sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
 
 ## Building for Windows
 

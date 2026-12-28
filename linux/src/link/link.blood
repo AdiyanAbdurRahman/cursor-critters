@@ -56,12 +56,10 @@ pub fn connect(path: str) -> Option<Peer> needs { std.os.Libc } {
 
 pub fn Peer.close(move p: Peer) needs { critters.posix.Sys } { let _ = critters.posix.Sys.close(p.fd) }
 
-/// Waits up to `timeout_ms` for messages, or for `other` (such as the display) to have something.
-pub fn Peer.wait(mut p: Peer, other: i32, timeout_ms: i32) -> Vec<Message> needs { critters.posix.Sys } {
-    let fds: [critters.posix.PollFd; 2] = [critters.posix.PollFd { fd: if p.gone { -1 } else { p.fd } }, critters.posix.PollFd { fd: other }]
-    let _ = critters.posix.Sys.poll(mut fds, 2, timeout_ms)
+/// Waits up to `timeout_ms` for messages.
+pub fn Peer.wait(mut p: Peer, timeout_ms: i32) -> Vec<Message> needs { critters.posix.Sys } {
     let out: Vec<Message> = []
-    if fds[0].ready != 0 { p.receive(mut out) }
+    if !p.gone && critters.posix.readable(p.fd, timeout_ms) { p.receive(mut out) }
     out
 }
 
@@ -77,15 +75,17 @@ pub fn listen(path: str) -> Server needs { std.os.Libc, std.sys.Fs } fails { std
     Server { peers: [], listener: std.os.into_raw(std.os.unix_listen_with_mode(path, 8, 0o600)?) }
 }
 
-/// Waits like `Peer.wait`, taking new callers and dropping lost ones. A negative timeout waits for good.
-pub fn Server.wait(mut s: Server, other: i32, timeout_ms: i32) -> Vec<Message> needs { critters.posix.Sys } {
-    let fds: Vec<critters.posix.PollFd> = [critters.posix.PollFd { fd: s.listener }, critters.posix.PollFd { fd: other }]
+/// Waits up to `timeout_ms` for messages, or for one of `others` (such as the display) to have
+/// something. Takes new callers and drops lost ones.
+pub fn Server.wait(mut s: Server, others: [i32], timeout_ms: i32) -> Vec<Message> needs { critters.posix.Sys } {
+    let fds: Vec<critters.posix.PollFd> = [critters.posix.PollFd { fd: s.listener }]
     for p in s.peers { fds.push(critters.posix.PollFd { fd: p.fd }) }
+    for fd in others { fds.push(critters.posix.PollFd { fd }) }
     let count = fds.len()
     let _ = critters.posix.Sys.poll(mut fds, count, timeout_ms)
     let out: Vec<Message> = []
     for i in 0..s.peers.len() {
-        if fds[i + 2].ready == 0 { continue }
+        if fds[i + 1].ready == 0 { continue }
         let from = out.len()
         s.peers[i].receive(mut out)
         for k in from..out.len() { if out[k] is .Hello { s.peers[i].role = .Some(.Studio) } }

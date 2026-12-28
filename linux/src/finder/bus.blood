@@ -1,0 +1,206 @@
+/// Just enough D-Bus to call a method and answer simple calls.
+namespace critters.finder
+
+/// Arguments this app sends or understands.
+@derive(Eq) priv enum Value { Text { s: str }, Number { n: i32 } }
+
+/// A call someone made to us.
+priv struct Call { member: str, numbers: Vec<f32> }
+
+priv struct Bus {
+    fd: i32
+    inbox: std.bytes.Bytes
+    serial: u32
+    name: str
+    lost: bool
+}
+
+priv const CALL: u8 = 1
+priv const RETURN: u8 = 2
+priv const FAILURE: u8 = 3
+
+/// One incoming message, taken apart.
+priv struct Letter { kind: u8, wants_reply: bool, serial: u32, reply_to: u32, sender: str, member: str, signature: str, body: Vec<u8> }
+
+/// Connects to the session bus.
+priv fn open_bus(address: str) -> Option<Bus> needs { critters.posix.Sys, std.os.Libc } {
+    let at = address.find("unix:path=") ?? return .None
+    let rest: str = address[at + 10..].clone()
+    let path = rest.split(";")[0].split(",")[0].clone()
+    let fd = std.os.unix_connect(path) ?? return .None
+    let b = Bus { fd: std.os.into_raw(move fd), inbox: std.bytes.Bytes.new(), serial: 0, name: "", lost: false }
+    // Who we are is checked by the socket; the user id is sent as hex digits of its decimal form.
+    let who = ""
+    for digit in std.bytes.of_str("${critters.posix.Sys.user_id()}") { who.push("3${digit - '0'}") }
+    let greeting = "\0AUTH EXTERNAL $who\r\n"
+    let _ = critters.posix.Sys.send(b.fd, greeting, 0x4000)
+    let reply: Vec<u8> = Vec.filled(256, 0)
+    if !critters.posix.readable(b.fd, 1000) || critters.posix.Sys.read(b.fd, mut reply) < 2 || reply[0] != 'O' || reply[1] != 'K' {
+        let _ = critters.posix.Sys.close(b.fd)
+        return .None
+    }
+    let _ = critters.posix.Sys.send(b.fd, "BEGIN\r\n", 0x4000)
+    let hello = ask(mut b, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", [])
+    if hello is .Some(m) { b.name = read_text(m.body, 0) }
+    if b.name.is_empty() {
+        let _ = critters.posix.Sys.close(b.fd)
+        return .None
+    }
+    .Some(b)
+}
+
+priv fn pad(mut b: std.bytes.Bytes, to: u64) { while b.len() % to != 0 { b.push_byte(0) } }
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) {
+    pad(mut b, 4)
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+/// A header field: its code, its type and its text.
+priv fn put_field(mut b: std.bytes.Bytes, code: u8, kind: u8, s: str) {
+    pad(mut b, 8)
+    for x in [code, 1, kind, 0] { b.push_byte(x) }
+    if kind == 'g' {
+        b.push_byte(s.len().to_u8())
+        b.push_str(s)
+        b.push_byte(0)
+    } else { put_text(mut b, s) }
+}
+
+/// What goes into a message besides its arguments; empty parts are left out.
+priv struct Envelope { kind: u8, reply_to: u32 = 0, to: str, path: str = "", interface: str = "", member: str = "" }
+
+priv fn compose(serial: u32, e: Envelope, args: [Value]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    let signature = ""
+    for a in args {
+        match a {
+            .Text(s) => { signature.push("s"); put_text(mut body, s) }
+            .Number(n) => { signature.push("i"); pad(mut body, 4); body.push_u32_le(n.to_u32()) }
+        }
+    }
+    let m = std.bytes.Bytes.new()
+    // Little endian; replies want none themselves; protocol version 1.
+    for x in [108u8, e.kind, if e.kind == RETURN { 1 } else { 0 }, 1] { m.push_byte(x) }
+    m.push_u32_le(body.len().to_u32())
+    m.push_u32_le(serial)
+    m.push_u32_le(0)
+    if !e.path.is_empty() { put_field(mut m, 1, 'o', e.path) }
+    if !e.interface.is_empty() { put_field(mut m, 2, 's', e.interface) }
+    if !e.member.is_empty() { put_field(mut m, 3, 's', e.member) }
+    if e.reply_to != 0 {
+        pad(mut m, 8)
+        for x in [5u8, 1, 'u', 0] { m.push_byte(x) }
+        m.push_u32_le(e.reply_to)
+    }
+    if !e.to.is_empty() { put_field(mut m, 6, 's', e.to) }
+    if !signature.is_empty() { put_field(mut m, 8, 'g', signature) }
+    let fields = m.len() - 16
+    m.put_u32_le(12, fields.to_u32())
+    pad(mut m, 8)
+    m.push_bytes(body.view_of())
+    m.into_vec()
+}
+
+priv fn post(mut b: Bus, e: Envelope, args: [Value]) -> u32 needs { critters.posix.Sys } {
+    b.serial += 1
+    let m = compose(b.serial, e, args)
+    if critters.posix.Sys.send(b.fd, m, 0x4000) != m.len().to_i64() { b.lost = true }
+    b.serial
+}
+
+/// Calls a method and waits for its answer. Calls to us that arrive meanwhile are dropped.
+priv fn ask(mut b: Bus, to: str, path: str, interface: str, member: str, args: [Value]) -> Option<Letter> needs { critters.posix.Sys } {
+    let serial = post(mut b, Envelope { kind: CALL, to: to.clone(), path: path.clone(), interface: interface.clone(), member: member.clone() }, args)
+    let give_up = std.perf.now_ns() + 3_000_000_000
+    while !b.lost && std.perf.now_ns() < give_up {
+        while next_letter(mut b) is .Some(m) {
+            if m.reply_to == serial { return if m.kind == RETURN { .Some(m) } else { .None } }
+        }
+        fill(mut b, 500)
+    }
+    .None
+}
+
+/// Reads what has arrived, waiting up to `wait_ms` for something to.
+priv fn fill(mut b: Bus, wait_ms: i32) needs { critters.posix.Sys } {
+    if !critters.posix.readable(b.fd, wait_ms) { return }
+    let chunk: Vec<u8> = Vec.filled(8192, 0)
+    let n = critters.posix.Sys.read(b.fd, mut chunk)
+    if n <= 0 { b.lost = true; return }
+    b.inbox.push_bytes(chunk[0..n.to_u64()])
+}
+
+/// Everything others asked of us since last time.
+priv fn take_calls(mut b: Bus) -> Vec<Call> needs { critters.posix.Sys } {
+    fill(mut b, 0)
+    let out: Vec<Call> = []
+    while next_letter(mut b) is .Some(m) {
+        if m.kind != CALL { continue }
+        // An unanswered call would sit in the caller's memory until it times out.
+        if m.wants_reply { let _ = post(mut b, Envelope { kind: RETURN, reply_to: m.serial, to: m.sender.clone() }, []) }
+        out.push(Call { member: m.member.clone(), numbers: read_numbers(m.signature, m.body) })
+    }
+    out
+}
+
+priv fn next_letter(mut b: Bus) -> Option<Letter> {
+    let v = b.inbox.view_of()
+    if v.len() < 16 { return .None }
+    let body_length = u32_at(v, 4).to_u64()
+    let fields_end = 16 + u32_at(v, 12).to_u64()
+    let body_at = (fields_end + 7) / 8 * 8
+    if v[0] != 'l' || body_at + body_length > 1 << 20 {
+        b.lost = true
+        return .None
+    }
+    if v.len() < body_at + body_length { return .None }
+    let m = Letter { kind: v[1], wants_reply: v[2] & 1 == 0, serial: u32_at(v, 8), reply_to: 0, sender: "", member: "", signature: "", body: v[body_at..body_at + body_length].to_vec() }
+    let at: u64 = 16
+    while at + 4 < fields_end {
+        let code = v[at]
+        let kind = v[at + 2]
+        at += 4
+        if kind == 'u' {
+            if code == 5 { m.reply_to = u32_at(v, at) }
+            at += 4
+        } else if kind == 'g' {
+            let n = v[at].to_u64()
+            if code == 8 { m.signature = std.bytes.to_str(v[at + 1..std.num.min(at + 1 + n, v.len())]) ?? "" }
+            at += n + 2
+        } else {
+            let s = read_text(v, at)
+            at += u32_at(v, at).to_u64() + 5
+            if code == 3 { m.member = s } else if code == 7 { m.sender = s }
+        }
+        at = (at + 7) / 8 * 8
+    }
+    b.inbox.consume(body_at + body_length)
+    .Some(m)
+}
+
+priv fn read_text(b: [u8], at: u64) -> str {
+    let n = u32_at(b, at).to_u64()
+    if at + 4 + n > b.len() { return "" }
+    std.bytes.to_str(b[at + 4..at + 4 + n]) ?? ""
+}
+
+/// The leading numbers of a message: scripts send whole ones as `i` and others as `d`.
+priv fn read_numbers(signature: str, body: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    for i in 0..signature.len() {
+        if signature.byte(i) == 'i' {
+            at = (at + 3) / 4 * 4
+            out.push(i32_at(body, at).to_f32())
+            at += 4
+        } else if signature.byte(i) == 'd' {
+            at = (at + 7) / 8 * 8
+            out.push(std.f64.from_bits(u32_at(body, at).to_u64() | u32_at(body, at + 4).to_u64() << 32).to_f32())
+            at += 8
+        } else { break }
+    }
+    out
+}
