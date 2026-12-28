@@ -121,7 +121,7 @@ export default class CursorCritters extends Extension {
     }
 
     _addShortcut() {
-        const action = global.display.grab_accelerator(SHORTCUT, Meta.KeyBindingFlags.NONE);
+        const action = global.display.grab_accelerator(SHORTCUT, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
         if (action === Meta.KeyBindingAction.NONE)
             return;
         this._shortcut = action;

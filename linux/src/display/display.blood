@@ -28,6 +28,7 @@ pub struct Display {
     priv config: u64
     priv context: u64
     priv close_atom: u64
+    priv hand: u64
 }
 
 @derive(Copy) pub struct Window { pub id: u64, priv surface: u64 }
@@ -38,8 +39,11 @@ pub enum Event {
     Press { button: u32, x: i32, y: i32 }
     Release { button: u32, x: i32, y: i32 }
     Leave
-    /// `on_root` when it is the global shortcut.
-    Key { symbol: u64, on_root: bool }
+    Key { symbol: u64 }
+    /// The global shortcut went down, or came up again.
+    Shortcut { down: bool }
+    /// Another keyboard layout: the shortcut has to be taken again.
+    Keyboard
     Resize { width: i32, height: i32 }
     Close
 }
@@ -63,7 +67,7 @@ pub fn open() -> Display needs { critters.x11.Sys, critters.gl.Egl } fails { Err
     let config = config_for(egl, visual.id)?
     let context = critters.gl.Egl.create_context(egl, config, 0, [0x3098, 3, 0x3038])
     if context == 0 { fail Error { reason: "this graphics driver has no OpenGL ES 3" } }
-    Display { x, root, visual, colormap: critters.x11.Sys.create_colormap(x, root, visual.visual, 0), egl, config, context, close_atom: critters.x11.Sys.intern_atom(x, c"WM_DELETE_WINDOW", 0) }
+    Display { x, root, visual, colormap: critters.x11.Sys.create_colormap(x, root, visual.visual, 0), egl, config, context, close_atom: critters.x11.Sys.intern_atom(x, c"WM_DELETE_WINDOW", 0), hand: critters.x11.Sys.create_font_cursor(x, 60) }
 }
 
 /// The GL setup whose windows use the see-through visual.
@@ -80,8 +84,8 @@ priv fn config_for(egl: u64, visual: u64) -> u64 needs { critters.gl.Egl } fails
 }
 
 priv fn Display.new_window(d: Display, at: Rect, attributes: critters.x11.WindowAttributes) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
-    // Back pixel, border pixel, override redirect, event mask, colormap.
-    let id = critters.x11.Sys.create_window(d.x, d.root, at.x, at.y, at.width.to_u32(), at.height.to_u32(), 0, 32, 1, d.visual.visual, 0x2a0a, critters.x11.WindowAttributes { colormap: d.colormap, ..attributes })
+    // Back pixel, border pixel, bit gravity, override redirect, event mask, colormap.
+    let id = critters.x11.Sys.create_window(d.x, d.root, at.x, at.y, at.width.to_u32(), at.height.to_u32(), 0, 32, 1, d.visual.visual, 0x2a1a, critters.x11.WindowAttributes { colormap: d.colormap, ..attributes })
     Window { id, surface: critters.gl.Egl.create_surface(d.egl, d.config, id, .None) }
 }
 
@@ -95,16 +99,52 @@ priv fn Display.set_class(d: Display, w: Window, name: str) needs { critters.x11
 pub fn Display.new_overlay(d: Display, name: str, width: i32, height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
     let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { override_redirect: 1 })
     d.set_class(w, name)
-    let nowhere = critters.x11.Sys.create_region(d.x, 0, 0)
-    critters.x11.Sys.set_shape(d.x, w.id, 2, 0, 0, nowhere)
-    critters.x11.Sys.destroy_region(d.x, nowhere)
+    d.shape(w, INPUT, [])
     w
 }
 
-/// An ordinary window with a title bar.
-pub fn Display.new_window_titled(d: Display, title: str, width: i32, height: i32, least_width: i32, least_height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
+/// `ShapeBounding` and `ShapeInput`: what of a window shows, and what takes clicks.
+priv const BOUNDING: i32 = 0
+priv const INPUT: i32 = 2
+
+priv fn Display.shape(d: Display, w: Window, kind: i32, parts: [critters.x11.Rectangle]) needs { critters.x11.Sys } {
+    let area = critters.x11.Sys.create_region(d.x, .Some(parts), parts.len().to_i32())
+    critters.x11.Sys.set_shape(d.x, w.id, kind, 0, 0, area)
+    critters.x11.Sys.destroy_region(d.x, area)
+}
+
+/// Whether windows can be see-through. Without a compositor, what should be clear shows black.
+pub fn Display.is_composited(d: Display) -> bool needs { critters.x11.Sys } {
+    provide { std.mem.Arena } { critters.x11.Sys.selection_owner(d.x, critters.x11.Sys.intern_atom(d.x, c_text("_NET_WM_CM_S${critters.x11.Sys.screen(d.x)}"), 0)) != 0 }
+}
+
+/// Cuts an overlay to the solid part of `picture`: RGBA rows of a `size` pixel square, bottom first.
+pub fn Display.cut_out(d: Display, w: Window, picture: [u8], size: i32) needs { critters.x11.Sys } { d.shape(w, BOUNDING, solid_parts(picture, size.to_u64())) }
+
+/// Makes the whole square show again.
+pub fn Display.uncut(d: Display, w: Window) needs { critters.x11.Sys } { critters.x11.Sys.set_shape(d.x, w.id, BOUNDING, 0, 0, 0) }
+
+priv fn solid_parts(picture: [u8], size: u64) -> Vec<critters.x11.Rectangle> {
+    let out: Vec<critters.x11.Rectangle> = []
+    for row in 0..size {
+        let line = (size - 1 - row) * size * 4 + 3
+        let from: Option<u64> = .None
+        for x in 0..size + 1 {
+            let solid = x < size && picture[line + x * 4] > 127
+            if from is .Some(start) {
+                if solid { continue }
+                out.push(critters.x11.Rectangle { x: start.to_i16(), y: row.to_i16(), width: (x - start).to_u16(), height: 1 })
+                from = .None
+            } else if solid { from = .Some(x) }
+        }
+    }
+    out
+}
+
+/// An ordinary window with a title bar. Starts hidden, and shows `color` where nothing is drawn yet.
+pub fn Display.new_window_titled(d: Display, title: str, color: u32, width: i32, height: i32, least_width: i32, least_height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
     // Keys, buttons, motion, leaving, and size changes.
-    let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { event_mask: 0x20000 | 0x1 | 0x4 | 0x8 | 0x20 | 0x40 })
+    let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { background_pixel: 0xff00_0000 | color.to_u64(), bit_gravity: 1, event_mask: 0x20000 | 0x1 | 0x4 | 0x8 | 0x20 | 0x40 })
     let _ = critters.x11.Sys.change_property(d.x, w.id, critters.x11.Sys.intern_atom(d.x, c"WM_PROTOCOLS", 0), 4, 32, 0, [d.close_atom], 1)
     let _ = critters.x11.Sys.change_text(d.x, w.id, 39, 31, 8, 0, title, title.len().to_i32())
     d.set_class(w, "cursor-critters")
@@ -113,7 +153,6 @@ pub fn Display.new_window_titled(d: Display, title: str, width: i32, height: i32
     hints[5] = least_width.to_u64()
     hints[6] = least_height.to_u64()
     let _ = critters.x11.Sys.change_property(d.x, w.id, 40, 41, 32, 0, hints, 18)
-    let _ = critters.x11.Sys.map(d.x, w.id)
     w
 }
 
@@ -126,6 +165,43 @@ pub fn Display.close_window(d: Display, w: Window) needs { critters.x11.Sys, cri
 pub fn Display.show(d: Display, w: Window) needs { critters.x11.Sys } { let _ = critters.x11.Sys.map(d.x, w.id); let _ = critters.x11.Sys.raise(d.x, w.id) }
 pub fn Display.hide(d: Display, w: Window) needs { critters.x11.Sys } { let _ = critters.x11.Sys.unmap(d.x, w.id) }
 pub fn Display.raise(d: Display, w: Window) needs { critters.x11.Sys } { let _ = critters.x11.Sys.raise(d.x, w.id) }
+
+/// Raises `mine`, unless something like a lock screen has covered them.
+pub fn Display.raise_all(d: Display, mine: [Window]) needs { critters.x11.Sys, std.Unsafe } {
+    if !d.is_curtained(mine) { for w in mine { d.raise(w) } }
+}
+
+/// Whether a window that no window manager looks after covers a whole monitor on top of `mine`.
+priv fn Display.is_curtained(d: Display, mine: [Window]) -> bool needs { critters.x11.Sys, std.Unsafe } {
+    let monitors = d.monitors()
+    let ignored: [u64; 1] = [0]
+    let parent: [u64; 1] = [0]
+    let list: [u64; 1] = [0]
+    let n: [u32; 1] = [0]
+    if critters.x11.Sys.query_tree(d.x, d.root, mut ignored, mut parent, mut list, mut n) == 0 || list[0] == 0 { return false }
+    let windows = std.ffi.Ptr.from_raw<u64>(list[0])
+    let covered = false
+    // The topmost window comes last.
+    for i in 1..n[0].to_u64() + 1 {
+        let id = windows.read_at(n[0].to_u64() - i)
+        let ours = false
+        for w in mine { if w.id == id { ours = true } }
+        if ours { break }
+        let a: [u64; 17] = [0; 17]
+        if critters.x11.Sys.attributes(d.x, id, mut a) == 0 { continue }
+        let at = Rect { x: low(a[0]), y: high(a[0]), width: low(a[1]), height: high(a[1]) }
+        let (is_drawn, is_viewable, is_unmanaged) = (low(a[5]) == 1, high(a[11]) == 2, low(a[15]) != 0)
+        if !is_drawn || !is_viewable || !is_unmanaged { continue }
+        for m in monitors {
+            let part = overlap(m.bounds, at)
+            if part.width == m.bounds.width && part.height == m.bounds.height { covered = true }
+        }
+        if covered { break }
+    }
+    let _ = critters.x11.Sys.free(list[0])
+    covered
+}
+
 pub fn Display.place(d: Display, w: Window, x: i32, y: i32) needs { critters.x11.Sys } { let _ = critters.x11.Sys.move_window(d.x, w.id, x, y) }
 
 pub fn Display.resize(d: Display, w: Window, width: i32, height: i32) needs { critters.x11.Sys } { let _ = critters.x11.Sys.resize_window(d.x, w.id, width.to_u32(), height.to_u32()) }
@@ -145,7 +221,8 @@ pub fn Display.focus(d: Display, w: Window) needs { critters.x11.Sys } {
 @derive(Copy, Eq) pub enum Cursor { Arrow, Hand }
 
 pub fn Display.set_cursor(d: Display, w: Window, cursor: Cursor) needs { critters.x11.Sys } {
-    let _ = critters.x11.Sys.define_cursor(d.x, w.id, critters.x11.Sys.create_font_cursor(d.x, match cursor { .Arrow => 68, .Hand => 60 }))
+    // No pointer of its own means the desktop's arrow, which follows the user's choice of theme.
+    let _ = critters.x11.Sys.define_cursor(d.x, w.id, match cursor { .Arrow => 0, .Hand => d.hand })
 }
 
 priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) catch { std.Malformed { .. } => c"" } }
@@ -203,9 +280,17 @@ pub fn Display.pointer(d: Display) -> Pointer needs { critters.x11.Sys } {
     Pointer { x: x[0], y: y[0], down: mask[0] & 0x500 != 0 }
 }
 
-/// Takes Ctrl+Alt+C for the whole desktop, with any lock keys on.
+/// Where C is on keyboards that have no Latin letters.
+priv const USUAL_C_KEY: i32 = 54
+
+/// Takes Ctrl+Alt+C for the whole desktop, with any lock keys on. Call it again after `Event.Keyboard`.
 pub fn Display.grab_shortcut(d: Display) needs { critters.x11.Sys } {
+    // Holding the keys then sends presses without releases in between.
+    let _ = critters.x11.Sys.tell_repeats_apart(d.x, 1, 0)
+    // Any key, with any modifiers.
+    let _ = critters.x11.Sys.ungrab_key(d.x, 0, 0x8000, d.root)
     let key = critters.x11.Sys.keysym_to_keycode(d.x, 'c').to_i32()
+    if key == 0 { key = USUAL_C_KEY }
     for locks in [0u32, 0x2, 0x10, 0x12] { let _ = critters.x11.Sys.grab_key(d.x, key, 0xc | locks, d.root, 0, 1, 1) }
 }
 
@@ -260,12 +345,15 @@ pub fn Display.next_event(d: Display) -> Option<Event> needs { critters.x11.Sys 
         let (x, y) = (low(e[8]), high(e[8]))
         let window = e[4]
         let event: Option<Event> = match low(e[0]) {
-            2 => .Some(.Key { symbol: critters.x11.Sys.lookup_keysym(mut e, 0), on_root: window == d.root })
+            // Only the shortcut is taken from the whole desktop.
+            2 => if window == d.root { .Some(.Shortcut { down: true }) } else { .Some(.Key { symbol: critters.x11.Sys.lookup_keysym(mut e, 0) }) }
+            3 => if window == d.root { .Some(.Shortcut { down: false }) } else { .None }
             4 => .Some(.Press { button: high(e[10]).to_u32(), x, y })
             5 => .Some(.Release { button: high(e[10]).to_u32(), x, y })
             6 => .Some(.Motion { x, y })
             8 => .Some(.Leave)
             22 => .Some(.Resize { width: low(e[7]), height: high(e[7]) })
+            34 => { let _ = critters.x11.Sys.refresh_keyboard(mut e); .Some(.Keyboard) }
             33 => if e[7] == d.close_atom { .Some(.Close) } else { .None }
             _ => .None
         }

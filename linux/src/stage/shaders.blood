@@ -238,7 +238,7 @@ void main(){vUv=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));gl_Position=vec
 
 /// Lays the drawing on white sticker paper with a slightly thick edge.
 priv const COMPOSITE_FRAGMENT: str = r#"out vec4 outColor;
-in vec2 vUv; uniform sampler2D tC; uniform vec2 uPx; uniform float uR; uniform float uBorder; uniform float uAlpha;
+in vec2 vUv; uniform sampler2D tC; uniform vec2 uPx; uniform float uR; uniform float uBorder; uniform float uAlpha; uniform float uSolid;
 float ring(vec2 uv,float r){float m=0.;for(int i=0;i<32;i++){float a=float(i)*.19635;m=max(m,texture(tC,uv+vec2(cos(a),sin(a))*r*uPx).a);}return m;}
 void main(){
   vec4 c=texture(tC,vUv);
@@ -252,5 +252,6 @@ void main(){
     o=mix(o,vec4(vec3(1.)*d,d),d);
   }
   o=c+o*(1.-c.a);
+  if(uSolid>.5){if(o.a<.5)discard;outColor=vec4(o.rgb/o.a,1.);return;}
   outColor=o*uAlpha;
 }"#

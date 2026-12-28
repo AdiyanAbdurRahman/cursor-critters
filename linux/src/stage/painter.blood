@@ -40,7 +40,7 @@ pub fn Painter.new() -> Painter needs { critters.gl.Gl } fails { critters.gl.Sha
         ink: critters.gl.Program.link(TOON_VERTEX, INK_FRAGMENT, "#define OUTLINE\n", INK_UNIFORMS)?
         shadow: critters.gl.Program.link(QUAD_VERTEX, SHADOW_FRAGMENT, "", ["uMatrix", "uAlpha"])?
         sprite: critters.gl.Program.link(QUAD_VERTEX, SPRITE_FRAGMENT, "", ["uMatrix"])?
-        composite: critters.gl.Program.link(COMPOSITE_VERTEX, COMPOSITE_FRAGMENT, "", ["uPx", "uR", "uBorder", "uAlpha"])?
+        composite: critters.gl.Program.link(COMPOSITE_VERTEX, COMPOSITE_FRAGMENT, "", ["uPx", "uR", "uBorder", "uAlpha", "uSolid"])?
         meshes: Map.new(), textures, homes: [critters.species.home(kind) for kind in critters.species.KINDS]
         blank: critters.gl.new_vertex_array()
         size: 0, drawing: critters.gl.new_framebuffer(), drawing_color: critters.gl.new_renderbuffer(), drawing_depth: critters.gl.new_renderbuffer()
@@ -129,8 +129,8 @@ pub fn Painter.draw(mut p: Painter, s: Stage, c: Option<view critters.critter.Cr
     critters.gl.Gl.blend_func(critters.gl.ONE, critters.gl.ONE_MINUS_SRC_ALPHA, critters.gl.ONE, critters.gl.ONE_MINUS_SRC_ALPHA)
     critters.gl.Gl.bind_vertex_array(p.blank)
     let floor = lens.mul(camera)
-    if c.is_some() && s.shadow is .Some(shade) { p.draw_shadow(floor, shade, s.opacity) }
-    if s.home is .Some(h) {
+    if !s.solid && c.is_some() && s.shadow is .Some(shade) { p.draw_shadow(floor, shade, s.opacity) }
+    if !s.solid && s.home is .Some(h) {
         p.draw_shadow(floor, Shadow { at: math.Vec3.new(h.x + 0.08, 0.0, h.z - 0.05), heading: 0.0, width: 1.62 * h.scale, depth: 1.5 * h.scale, alpha: 0.34 }, s.opacity)
     }
     critters.gl.Gl.use_program(p.composite.id)
@@ -140,6 +140,7 @@ pub fn Painter.draw(mut p: Painter, s: Stage, c: Option<view critters.critter.Cr
     critters.gl.Gl.uniform1f(p.composite.at[1], size.to_f32() / s.view * 0.075 * bold)
     critters.gl.Gl.uniform1f(p.composite.at[2], if s.border { 1.0 } else { 0.0 })
     critters.gl.Gl.uniform1f(p.composite.at[3], s.opacity)
+    critters.gl.Gl.uniform1f(p.composite.at[4], if s.solid { 1.0 } else { 0.0 })
     critters.gl.Gl.draw_arrays(critters.gl.TRIANGLE_STRIP, 0, 4)
     critters.gl.Gl.disable(critters.gl.SCISSOR_TEST)
 }

@@ -20,6 +20,8 @@ pub fn is_hung_up(fd: i32) -> bool needs { Sys } {
     fds[0].ready & 0x38 != 0
 }
 
+pub fn pause(ms: i32) needs { Sys } { let _ = readable(-1, ms) }
+
 /// Whether `fd` has something to read within `wait_ms`.
 pub fn readable(fd: i32, wait_ms: i32) -> bool needs { Sys } {
     let fds: [PollFd; 1] = [PollFd { fd }]

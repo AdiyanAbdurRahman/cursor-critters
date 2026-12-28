@@ -4,6 +4,7 @@ namespace critters.studio
 
 priv const ASIDE: f32 = 396.0
 priv const PAPER: u32 = 0xffffff
+priv const MAT: u32 = 0x2f7d74
 priv const SHEET: u32 = 0xe9eff4
 priv const SHEET_HOVER: u32 = 0xdbe4ec
 priv const INK: u32 = 0x2b1a2e
@@ -55,12 +56,15 @@ priv struct Preview {
 pub struct Studio {
     priv display: critters.display.Display
     priv window: critters.display.Window
+    priv shown: bool
     priv canvas: critters.ui.Canvas
     priv painter: critters.stage.Painter
     priv app: critters.link.Peer
     priv settings: critters.settings.Settings
     /// Settings the app hasn't heard about yet.
     priv changed: bool
+    /// When the app last saw the pointer.
+    priv seen_at: u64
     priv found: bool
     priv host: critters.host.Host
     priv wayland: bool
@@ -88,27 +92,29 @@ fails { critters.display.Error, critters.gl.ShaderError } {
     let scale: f32 = 1.0
     // The app answers at once, with the settings last.
     let known = false
+    let found = true
     while !known && !app.is_gone() {
         let news = app.wait(1000)
         if news.is_empty() { break }
         for m in news {
             if m is .Density(pixels) { scale = pixels }
+            if m is .PointerFound(yes) { found = yes }
             if m is .Settings(text) { settings = critters.settings.parse(text) ?? settings; known = true }
         }
     }
     let display = critters.display.open()?
     // Text is baked for ordinary and double density.
     let density: i32 = if scale >= 1.5 { 2 } else { 1 }
-    let window = display.new_window_titled("Cursor Critters", 1124 * density, 720 * density, 884 * density, 560 * density)
+    let window = display.new_window_titled("Cursor Critters", MAT, 1124 * density, 720 * density, 884 * density, 560 * density)
     display.draw_to(window, true)
     let canvas = critters.ui.Canvas.new(density)?
     canvas.width = 1124.0
     canvas.height = 720.0
     let seed = std.perf.now_ns()
     Studio {
-        display, window, canvas, app, settings
+        display, window, shown: false, canvas, app, settings
         painter: critters.stage.Painter.new()?
-        changed: false, found: true, host, wayland, tab: .Look, scroll: 0.0, page_height: 0.0, mouse: Mouse {}, cursor: .Arrow, hot: false
+        changed: false, seen_at: seed, found, host, wayland, tab: .Look, scroll: 0.0, page_height: 0.0, mouse: Mouse {}, cursor: .Arrow, hot: false
         preview: Preview {
             critter: critters.critter.Critter.new(settings.kind, settings.look(), seed), stage: critters.stage.Stage.new(3.7, 150.0)
             action: .Stand, bedtime: 0.0, pop: 0.0, yaw: 0.0, elevation: critters.follower.ELEVATION, spin: 0.0, zoom: 3.7, held: false, travel: 0.0, last: (0.0, 0.0)
@@ -173,8 +179,9 @@ priv fn read_events(mut s: Studio) needs { critters.x11.Sys } {
             }
             .Leave => if !s.mouse.down { s.mouse.x = -1.0; s.mouse.y = -1.0 }
             .Resize { width, height } => { s.canvas.width = width.to_f32() / d; s.canvas.height = height.to_f32() / d }
-            .Key { symbol, .. } => if symbol == 0xff1b { s.picker = .None }
+            .Key { symbol } => if symbol == 0xff1b { s.picker = .None }
             .Close => { s.closing = true }
+            .Shortcut | .Keyboard => {}
         }
     }
 }
@@ -200,6 +207,7 @@ priv fn show_kind(mut s: Studio) {
 priv fn frame(mut s: Studio, dt: f32) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } fails { critters.gl.ShaderError } {
     draw_one_portrait(mut s)?
     s.hot = false
+    if s.found { s.seen_at = std.perf.now_ns() }
     let left = critters.ui.area(0.0, 0.0, s.canvas.width - ASIDE, s.canvas.height)
     s.canvas.begin()
     s.canvas.shape(left, 0.0, 0, 1.0, 0.0, .CuttingMat)
@@ -208,10 +216,17 @@ priv fn frame(mut s: Studio, dt: f32) needs { critters.x11.Sys, critters.gl.Egl,
     draw_left(mut s, left)
     draw_aside(mut s, critters.ui.area(left.width, 0.0, ASIDE, s.canvas.height))
     draw_picker(mut s)
-    let cursor: critters.display.Cursor = if s.hot { .Hand } else { .Arrow }
+    // The small dot stays a dot, also over buttons.
+    let dotted = s.settings.pointer == .Dot && s.settings.visible
+    let cursor: critters.display.Cursor = if s.hot && !dotted { .Hand } else { .Arrow }
     if cursor != s.cursor {
         s.cursor = cursor
         s.display.set_cursor(s.window, cursor)
+    }
+    if !s.shown {
+        // Not before there is a picture: the first one takes a moment.
+        s.shown = true
+        s.display.show(s.window)
     }
     s.display.present(s.window)
 }

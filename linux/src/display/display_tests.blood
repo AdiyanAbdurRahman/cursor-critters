@@ -1,0 +1,12 @@
+namespace critters.display
+
+test "an overlay is cut to its solid pixels, top row first" {
+    // Rows of three pixels, the bottom one first: "xx" with a faint shadow beside it, " xx", and nothing.
+    let alpha: [u8; 9] = [255, 200, 90, 0, 255, 255, 0, 0, 0]
+    let picture: Vec<u8> = []
+    for a in alpha { for v in [9u8, 9, 9, a] { picture.push(v) } }
+    let parts = solid_parts(picture, 3)
+    assert parts.len() == 2
+    assert parts[0].x == 1 && parts[0].y == 1 && parts[0].width == 2
+    assert parts[1].x == 0 && parts[1].y == 2 && parts[1].width == 2
+}

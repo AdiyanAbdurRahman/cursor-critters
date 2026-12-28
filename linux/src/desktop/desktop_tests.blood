@@ -1,0 +1,14 @@
+namespace critters.desktop
+
+test "every character stands at its door on screen, with or without a panel below" {
+    let screen = critters.display.Rect { x: 0, y: 0, width: 1920, height: 1080 }
+    for free in [screen, critters.display.Rect { height: 1040, ..screen }] {
+        for kind in critters.species.KINDS {
+            for size in [16.0f32, 29.0, 80.0] {
+                let b = bed_on(critters.display.Monitor { bounds: screen, free }, 1.0, critters.species.home(kind), size)
+                assert b.y + (b.front * critters.follower.ELEVATION.sin() + BELOW_FEET) * size <= 1080.5
+                assert b.y < free.height.to_f32()
+            }
+        }
+    }
+}

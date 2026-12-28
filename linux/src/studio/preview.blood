@@ -95,7 +95,9 @@ priv fn draw_preview(mut s: Studio, a: critters.ui.Area, dt: f32) needs { critte
     s.preview.critter.update(dt, control)
     stage.tick(dt, mut s.preview.critter, math.Vec3.ZERO)
     let px = (size * s.canvas.density).to_i32()
-    let x = (a.x + a.width * 0.5) * s.canvas.density - px.to_f32() * 0.5
+    // In a narrow window, clear of the three characters on the left.
+    let aside = std.f32.clamp((700.0 - a.width) * 0.25, 0.0, 55.0)
+    let x = (a.x + a.width * 0.5 + aside) * s.canvas.density - px.to_f32() * 0.5
     let y = (s.canvas.height - a.y - a.height * 0.47) * s.canvas.density - px.to_f32() * 0.5
     s.painter.draw(stage, .Some(s.preview.critter), critters.stage.Target { x: x.to_i32(), y: y.to_i32(), size: px })?
     s.preview.stage = move stage

@@ -19,7 +19,9 @@ pub enum Finder {
 /// Something `Finder.listen` noticed besides the pointer.
 @derive(Copy, Eq) pub enum Wish { None, Toggle }
 
-/// What KDE's window manager runs for us. Its timer keeps fast mice from flooding the bus.
+/// What KDE's window manager runs for us. The first timer keeps fast mice from flooding the bus. The
+/// second tells a held shortcut from a new press: KWin calls again for every repeat, and the first
+/// repeat comes after 600 ms.
 priv const KWIN_SCRIPT: str = r#"
 const timer = new QTimer();
 timer.interval = 8;
@@ -33,7 +35,13 @@ function tell() {
 }
 timer.timeout.connect(() => { if (waiting) tell(); });
 workspace.cursorPosChanged.connect(() => { if (timer.active) waiting = true; else tell(); });
-registerShortcut('Cursor Critters', 'Show or hide Cursor Critters', 'Ctrl+Alt+C', () => callDBus('NAME', '/critters', 'cursor.critters', 'Toggle'));
+const held = new QTimer();
+held.interval = 700;
+held.singleShot = true;
+registerShortcut('Cursor Critters', 'Show or hide Cursor Critters', 'Ctrl+Alt+C', () => {
+    if (!held.active) callDBus('NAME', '/critters', 'cursor.critters', 'Toggle');
+    held.start();
+});
 tell();
 "#
 

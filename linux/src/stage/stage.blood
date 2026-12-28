@@ -44,6 +44,8 @@ pub struct Stage {
     pub heading: f32
     pub border: bool
     pub opacity: f32
+    /// Draw every pixel fully or not at all, for screens that can't show see-through ones.
+    pub solid: bool
     pub home: Option<HomeView>
     priv shadow: Option<Shadow>
     priv sprites: Vec<Sprite>
@@ -55,7 +57,7 @@ pub struct Stage {
 pub fn Stage.new(view: f32, scale: f32) -> Stage {
     Stage {
         yaw: 0.0, elevation: critters.follower.ELEVATION, center: 0.95, scale, view, nudge_x: 0.0, nudge_y: 0.0, crop: 1.0
-        heading: 0.0, border: true, opacity: 1.0, home: .None, shadow: .None, sprites: [], zed_wait: 0.0, puff_wait: 0.0, rng: std.rand.seeded(1)
+        heading: 0.0, border: true, opacity: 1.0, solid: false, home: .None, shadow: .None, sprites: [], zed_wait: 0.0, puff_wait: 0.0, rng: std.rand.seeded(1)
     }
 }
 

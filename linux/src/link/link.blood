@@ -48,6 +48,16 @@ pub fn sockets() -> Option<Sockets> needs { std.sys.Env } {
     .Some(Sockets { app: "$dir/cursor-critters.sock", shell: "$dir/cursor-critters-shell.sock" })
 }
 
+/// Makes this process the running app for as long as it lives. False if there is one already, even
+/// one that isn't listening yet.
+pub fn claim(s: Sockets) -> bool needs { std.sys.Fs } {
+    let file = std.sys.Fs.open("${s.app}.lock", .Truncate) ?? return false
+    let ours = try { std.sys.Fs.lock(file, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+    // Stays open on success: closing it would give up the claim.
+    if ours { let _ = std.os.into_raw(move file) } else { std.sys.Fs.close(move file) ?? () }
+    ours
+}
+
 /// Calls whoever listens at `path`, if anyone does.
 pub fn connect(path: str) -> Option<Peer> needs { std.os.Libc } {
     let fd = std.os.unix_connect(path) ?? return .None

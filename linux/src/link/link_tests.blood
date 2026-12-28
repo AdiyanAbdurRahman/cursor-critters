@@ -13,3 +13,13 @@ test "nonsense is ignored" {
         assert Message.parse(line).is_none()
     }
 }
+
+test "only one process at a time can be the app" {
+    let dir: str = provide { std.os.Libc } { std.os.temp_dir("/tmp", "critters")? }
+    provide { std.sys.SystemFs } {
+        let sockets = Sockets { app: "$dir/app.sock", shell: "" }
+        assert claim(sockets)
+        assert !claim(sockets)
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

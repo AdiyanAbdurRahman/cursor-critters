@@ -24,13 +24,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     }
     let .Some(sockets) = critters.link.sockets() else { return complain("XDG_RUNTIME_DIR is not set, so this is not a desktop session") }
     provide { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, critters.x11.Cursors, std.os.Libc, std.Unsafe } {
-        if critters.link.connect(sockets.app) is .Some(app) {
-            if word == "window" { return show_studio(move app) }
-            if ask is .Some(m) { app.send(m) }
-            return 0
+        for _ in 0..100u64 {
+            if critters.link.connect(sockets.app) is .Some(app) {
+                if word == "window" { return show_studio(move app) }
+                if ask is .Some(m) { app.send(m) }
+                return 0
+            }
+            if word == "window" || word == "toggle" || word == "quit" { return complain("it is not running") }
+            if critters.link.claim(sockets) { return run(sockets, word != "--hidden") }
+            // Another one is just starting. It listens in a moment.
+            critters.posix.pause(50)
         }
-        if word == "window" || word == "toggle" || word == "quit" { return complain("it is not running") }
-        run(sockets, word != "--hidden")
+        complain("another one is starting but never finished")
     }
 }
 

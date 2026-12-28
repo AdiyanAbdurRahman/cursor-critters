@@ -2,10 +2,13 @@
 /// the GNOME extension.
 namespace critters.desktop
 
-/// What the home's own window covers, in world units.
-priv const HOME_VIEW: f32 = 4.8
-/// Closer than this, the character and its home share one picture.
+/// How much of its window the home needs while nobody is near it.
+priv const HOME_CROP: f32 = 0.6
+/// Closer than this, the character is drawn in the home's window. That one never moves; the
+/// character's own window does, always a moment before its picture follows.
 priv const NEAR: f32 = 2.1
+/// World units from where a character stands to the lowest edge of its picture.
+priv const BELOW_FEET: f32 = 0.7
 priv const MS: u64 = 1_000_000
 priv const CRITTER_WINDOW: str = "cursor-critters-critter"
 priv const HOME_WINDOW: str = "cursor-critters-home"
@@ -34,14 +37,21 @@ pub struct Desktop {
     priv home_window: critters.display.Window
     priv shown: bool
     priv spot: Option<Spot>
-    /// Which windows had the home in them last frame.
+    /// Whether the character was in its home's window last frame, and whether its own is cleared.
     priv was_near: bool
-    priv was_far: bool
+    priv vacant: bool
+    /// The size the empty home was last drawn at, or -1.
     priv home_drawn: f32
     /// In X11 pixels. Everything else here counts in the desktop's own units; `density` is how many
     /// X11 pixels one of those is.
     priv monitors: Vec<critters.display.Monitor>
     priv density: f32
+    /// No compositor, so the windows are cut to shape instead of see-through.
+    priv solid: bool
+    /// The shortcut is being held, and has done its work.
+    priv shortcut_down: bool
+    /// When a studio was last started that hasn't called yet.
+    priv studio_called: u64
     priv checked: u64
     priv pointer: Option<critters.follower.Pointer>
     priv fresh: bool
@@ -59,10 +69,10 @@ needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, s
 fails { critters.display.Error, critters.gl.ShaderError, std.os.Errno } {
     let display = critters.display.open()?
     let density = display.density().to_f32()
+    let narrow = pixels(settings.size * density, critters.stage.VIEW)
     let wide = pixels(settings.size * density, critters.stage.WIDE_VIEW)
-    let home = pixels(settings.size * density, HOME_VIEW)
-    let window = display.new_overlay(CRITTER_WINDOW, wide, wide)
-    let home_window = display.new_overlay(HOME_WINDOW, home, home)
+    let window = display.new_overlay(CRITTER_WINDOW, narrow, narrow)
+    let home_window = display.new_overlay(HOME_WINDOW, wide, wide)
     display.draw_to(window, true)
     let painter = critters.stage.Painter.new()?
     let server = critters.link.listen(sockets.app)?
@@ -74,12 +84,13 @@ fails { critters.display.Error, critters.gl.ShaderError, std.os.Errno } {
         mice: critters.mice.Mice.new(), pointers: critters.cursor.Pointers.new(), signals: -1
         critter: critters.critter.Critter.new(settings.kind, settings.look(), std.perf.now_ns())
         follower: .None
-        stage: critters.stage.Stage.new(critters.stage.WIDE_VIEW, settings.size)
-        home_stage: critters.stage.Stage.new(HOME_VIEW, settings.size)
-        window, home_window, shown: false, spot: .None, was_near: false, was_far: false, home_drawn: -1.0
-        monitors, density, checked: 0, pointer: .None, fresh: false, was_down: false, moved_at: 0, last_frame: 0
+        stage: critters.stage.Stage.new(critters.stage.VIEW, settings.size)
+        home_stage: critters.stage.Stage.new(critters.stage.WIDE_VIEW, settings.size)
+        window, home_window, shown: false, spot: .None, was_near: false, vacant: false, home_drawn: -1.0
+        monitors, density, solid: false, shortcut_down: false, studio_called: 0, checked: 0, pointer: .None, fresh: false, was_down: false, moved_at: 0, last_frame: 0
         changed_at: .None, told_found: false, quitting: false
     }
+    app.match_compositor()
     app.style_stages()
     app
 }
@@ -90,7 +101,31 @@ priv fn pixels(size: f32, view: f32) -> i32 { std.f32.round(size * view).to_i32(
 /// X11 pixels per world unit.
 priv fn Desktop.unit(a: Desktop) -> f32 { a.settings.size * a.density }
 
+/// Wayland always has a compositor. An X11 session may do without, or start one later.
+priv fn Desktop.match_compositor(mut a: Desktop) needs { critters.x11.Sys } {
+    let solid = a.finder is .X11 && !a.display.is_composited()
+    if solid == a.solid { return }
+    a.solid = solid
+    if !solid {
+        a.display.uncut(a.window)
+        a.display.uncut(a.home_window)
+    }
+    a.style_stages()
+}
+
+/// Shows what was drawn on `w`.
+priv fn Desktop.present(a: Desktop, w: critters.display.Window, size: i32) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } {
+    if a.solid {
+        let picture: Vec<u8> = Vec.filled((size * size * 4).to_u64(), 0)
+        critters.gl.Gl.read_pixels(0, 0, size, size, critters.gl.RGBA, critters.gl.UNSIGNED_BYTE, mut picture)
+        a.display.cut_out(w, picture, size)
+    }
+    a.display.present(w)
+}
+
 priv fn Desktop.style_stages(mut a: Desktop) {
+    a.stage.solid = a.solid
+    a.home_stage.solid = a.solid
     a.stage.scale = a.settings.size
     a.stage.border = a.settings.border
     a.stage.opacity = a.settings.opacity
@@ -181,7 +216,11 @@ priv fn Desktop.hear(mut a: Desktop, wait_ms: i32) needs { critters.x11.Sys, cri
     for m in messages { a.obey(m) }
     if a.finder.listen() == .Toggle { a.obey(.Toggle) }
     while a.display.next_event() is .Some(e) {
-        if e is .Key { symbol, on_root } && on_root && symbol == 'c' { a.change(critters.settings.Settings { visible: !a.settings.visible, ..a.settings }, false) }
+        if e is .Shortcut { down } {
+            if down && !a.shortcut_down { a.obey(.Toggle) }
+            a.shortcut_down = down
+        }
+        if e is .Keyboard && a.finder is .X11 { a.display.grab_shortcut() }
     }
     let found = a.can_see_pointer()
     if found != a.told_found {
@@ -193,6 +232,7 @@ priv fn Desktop.hear(mut a: Desktop, wait_ms: i32) needs { critters.x11.Sys, cri
 priv fn Desktop.obey(mut a: Desktop, m: critters.link.Message) needs { critters.x11.Sys, critters.posix.Sys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     match m {
         .Hello => {
+            a.studio_called = 0
             a.server.tell(.Studio, .Density(a.density))
             a.server.tell(.Studio, .PointerFound(a.can_see_pointer()))
             a.server.tell(.Studio, .Settings(a.settings.to_text()))
@@ -224,10 +264,10 @@ priv fn Desktop.match_density(mut a: Desktop, width: f32) needs { critters.x11.S
 
 /// Resizes the windows after the character or the screen's scale changed.
 priv fn Desktop.fit_windows(mut a: Desktop) needs { critters.x11.Sys } {
+    let narrow = pixels(a.unit(), critters.stage.VIEW)
     let wide = pixels(a.unit(), critters.stage.WIDE_VIEW)
-    let home = pixels(a.unit(), HOME_VIEW)
-    a.display.resize(a.window, wide, wide)
-    a.display.resize(a.home_window, home, home)
+    a.display.resize(a.window, narrow, narrow)
+    a.display.resize(a.home_window, wide, wide)
     a.leave_home()
 }
 
@@ -237,6 +277,10 @@ priv fn Desktop.open_studio(mut a: Desktop) needs { critters.posix.Sys, std.sys.
         a.server.tell(.Studio, .Raise)
         return
     }
+    // One takes a moment to open.
+    let now = std.perf.now_ns()
+    if a.studio_called > 0 && now - a.studio_called < 5000 * MS { return }
+    a.studio_called = now
     let command = std.sys.command("/bin/sh")
     command.args = ["-c", "\"$$0\" window >/dev/null &", a.program.clone()]
     try { let _ = std.sys.Process.run_status(command)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cursor-critters: could not open the studio") }
@@ -284,9 +328,7 @@ priv fn Desktop.leave_home(mut a: Desktop) needs { critters.x11.Sys } {
     if a.spot.is_some() { a.display.hide(a.home_window) }
     a.spot = .None
     a.was_near = false
-    a.was_far = false
     a.home_drawn = -1.0
-    a.stage.home = .None
     let .Some(f) = std.mem.replace(mut a.follower, .None) else { return }
     if f.mode != .Follow { f.wake() }
     a.follower = .Some(move f)
@@ -323,15 +365,15 @@ priv fn Desktop.bed(a: Desktop, x: f32, y: f32) -> Option<critters.follower.Bed>
     if !a.settings.home || a.monitors.is_empty() { return .None }
     let here = a.monitors[0]
     for m in a.monitors { if m.bounds.contains(x * a.density, y * a.density) { here = m; break } }
-    let home = critters.species.home(a.settings.kind)
-    let u = a.settings.size
-    let free = here.free
-    .Some(critters.follower.Bed {
-        x: free.x.to_f32() / a.density + home.half * u + 12.0
-        y: (free.y + free.height).to_f32() / a.density - home.below * critters.follower.ELEVATION.sin() * u - 5.0
-        front: home.front
-        lift: home.lift
-    })
+    .Some(bed_on(here, a.density, critters.species.home(a.settings.kind), a.settings.size))
+}
+
+priv fn bed_on(m: critters.display.Monitor, density: f32, home: critters.species.Home, size: f32) -> critters.follower.Bed {
+    let slope = critters.follower.ELEVATION.sin()
+    let on_panel = (m.free.y + m.free.height).to_f32() / density - home.below * slope * size - 5.0
+    // Without a panel down there, it would stand at its door with its feet off the screen.
+    let on_screen = (m.bounds.y + m.bounds.height).to_f32() / density - (home.front * slope + BELOW_FEET) * size
+    critters.follower.Bed { x: m.free.x.to_f32() / density + home.half * size + 12.0, y: std.f32.min(on_panel, on_screen), front: home.front, lift: home.lift }
 }
 
 priv fn Desktop.frame(mut a: Desktop, now: u64)
@@ -342,11 +384,12 @@ fails { critters.gl.ShaderError } {
         a.checked = now
         a.monitors = a.display.monitors()
         a.finder.measure()
+        a.match_compositor()
         a.pointers.renew(a.display)
         critters.host.leave_plain([CRITTER_WINDOW, HOME_WINDOW])
         if !(a.finder is .X11 | .Extension) { a.mice.refresh() }
-        if a.spot.is_some() { a.display.raise(a.home_window) }
-        if a.shown { a.display.raise(a.window) }
+        let mine: Vec<critters.display.Window> = if a.spot.is_some() { [a.home_window, a.window] } else { [a.window] }
+        if a.shown { a.display.raise_all(mine) }
     }
     let .Some(p) = a.look_for_pointer() else { return }
     if a.quitting || !a.settings.visible { return }
@@ -372,40 +415,53 @@ fails { critters.gl.ShaderError } {
         if f.love { a.stage.heart() }
         if (f.x - from.0).abs() + (f.y - from.1).abs() > 0.05 || p.down || f.mode is .Yawn | .Run | .Enter | .Exit | .Routine { a.moved_at = now }
     }
+    let near = a.show_home(mut f, elapsed)?
     let at = (f.x, f.y)
-    a.show_home(mut f, elapsed)?
     a.follower = .Some(move f)
-    a.show_character(at.0, at.1)?
+    // When the character changes windows, both show it for a frame, so it never blinks.
+    if !near { a.show_character(at.0, at.1)? } else if a.was_near && !a.vacant { a.clear_character() }
+    a.was_near = near
 }
 
 /// Looks after a window that has just appeared, once the desktop knows it.
 priv fn Desktop.check_soon(mut a: Desktop) { a.checked = a.last_frame - 2900 * MS }
 
-/// Moves a window so world point (0, 0, 0) lands on screen point (x, y).
-priv fn Desktop.place(a: Desktop, w: critters.display.Window, mut s: critters.stage.Stage, x: f32, y: f32) needs { critters.x11.Sys } {
+/// Moves a window so that a character standing at `spot` would be in the middle, and shifts the
+/// picture to put this one at `at`. Both are places on screen.
+priv fn Desktop.place(a: Desktop, w: critters.display.Window, mut s: critters.stage.Stage, spot: (f32, f32), at: (f32, f32)) needs { critters.x11.Sys } {
     let half = pixels(a.unit(), s.view).to_f32() * 0.5
-    let left = x * a.density - half
-    let top = y * a.density - half - s.center * critters.follower.ELEVATION.cos() * a.unit()
+    let left = spot.0 * a.density - half
+    let top = spot.1 * a.density - half - s.center * critters.follower.ELEVATION.cos() * a.unit()
     a.display.place(w, left.floor().to_i32(), top.floor().to_i32())
-    s.nudge_x = left - left.floor()
-    s.nudge_y = top - top.floor()
+    s.nudge_x = left - left.floor() + (at.0 - spot.0) * a.density
+    s.nudge_y = top - top.floor() + (at.1 - spot.1) * a.density
 }
 
+/// The character in its own window.
 priv fn Desktop.show_character(mut a: Desktop, x: f32, y: f32) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } fails { critters.gl.ShaderError } {
-    let size = pixels(a.unit(), critters.stage.WIDE_VIEW)
     let stage = std.mem.replace(mut a.stage, critters.stage.Stage.new(1.0, 1.0))
-    a.place(a.window, mut stage, x, y)
-    stage.crop = if stage.home.is_some() { 1.0 } else { critters.stage.VIEW / critters.stage.WIDE_VIEW }
+    stage.home = .None
+    stage.view = critters.stage.VIEW
+    a.place(a.window, mut stage, (x, y), (x, y))
     a.display.draw_to(a.window, true)
     clear()
+    let size = pixels(a.unit(), stage.view)
     a.painter.draw(stage, .Some(a.critter), critters.stage.Target { size })?
     a.stage = move stage
+    a.vacant = false
     if !a.shown {
         a.shown = true
         a.display.show(a.window)
         a.check_soon()
     }
-    a.display.present(a.window)
+    a.present(a.window, size)
+}
+
+priv fn Desktop.clear_character(mut a: Desktop) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } {
+    a.vacant = true
+    a.display.draw_to(a.window, false)
+    clear()
+    a.present(a.window, pixels(a.unit(), critters.stage.VIEW))
 }
 
 priv fn clear() needs { critters.gl.Gl } {
@@ -415,14 +471,15 @@ priv fn clear() needs { critters.gl.Gl } {
     critters.gl.Gl.clear(critters.gl.COLOR_BIT)
 }
 
-/// Pops the home up when it is bedtime and puts it away afterwards.
-priv fn Desktop.show_home(mut a: Desktop, mut f: critters.follower.Follower, dt: f32) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } fails { critters.gl.ShaderError } {
+/// Pops the home up when it is bedtime and puts it away afterwards. Returns whether the character is
+/// in the home's picture, and so doesn't need its own.
+priv fn Desktop.show_home(mut a: Desktop, mut f: critters.follower.Follower, dt: f32) -> bool needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } fails { critters.gl.ShaderError } {
     let going = !(f.mode is .Follow | .Exit)
     if going && f.bed is .Some(bed) && (if a.spot is .Some(old) { old.closing } else { true }) {
         let t = if a.spot is .Some(old) { old.t } else { a.display.show(a.home_window); a.check_soon(); 0.0 }
         a.spot = .Some(Spot { bed, t, closing: false, wait: 0.0 })
     }
-    let .Some(spot) = a.spot else { a.stage.home = .None; return }
+    let .Some(spot) = a.spot else { return false }
     let u = a.settings.size
     let dx = (spot.bed.x - f.x) / u
     let dz = (spot.bed.y - f.y) / u / critters.follower.ELEVATION.sin()
@@ -432,26 +489,39 @@ priv fn Desktop.show_home(mut a: Desktop, mut f: critters.follower.Follower, dt:
         if away > 1.7 || spot.wait > 0.7 { spot.closing = true }
     }
     spot.t = std.f32.clamp(spot.t + (if spot.closing { -dt / 0.28 } else { dt / 0.5 }), 0.0, 1.0)
-    if spot.closing && spot.t <= 0.0 { a.leave_home(); return }
     a.spot = .Some(spot)
+    if spot.closing && spot.t <= 0.0 {
+        // Not before the character is back in its own window.
+        if !a.was_near { a.leave_home() }
+        return false
+    }
+    let kind = a.settings.kind
     let scale = if spot.closing { std.f32.max(0.001, spot.t * spot.t) } else { critters.stage.spring(spot.t) }
-    let near = away < NEAR
-    // When the home changes windows, both show it for a frame, so it never blinks.
-    a.stage.home = if near || a.was_near { .Some(critters.stage.HomeView { kind: a.settings.kind, x: dx, z: dz, scale }) } else { .None }
-    let alone: f32 = if !near || a.was_far { scale } else { 0.0 }
-    a.was_near = near
-    a.was_far = !near
-    if alone == a.home_drawn { return }
-    a.home_drawn = alone
-    let size = pixels(a.unit(), HOME_VIEW)
+    let size = pixels(a.unit(), critters.stage.WIDE_VIEW)
+    let bed = (spot.bed.x, spot.bed.y)
+    if away < NEAR {
+        let stage = std.mem.replace(mut a.stage, critters.stage.Stage.new(1.0, 1.0))
+        stage.home = .Some(critters.stage.HomeView { kind, x: dx, z: dz, scale })
+        stage.view = critters.stage.WIDE_VIEW
+        a.place(a.home_window, mut stage, bed, (f.x, f.y))
+        a.display.draw_to(a.home_window, true)
+        clear()
+        a.painter.draw(stage, .Some(a.critter), critters.stage.Target { size })?
+        a.stage = move stage
+        a.home_drawn = -1.0
+        a.present(a.home_window, size)
+        return true
+    }
+    if a.was_near || scale == a.home_drawn { return false }
+    a.home_drawn = scale
     let stage = std.mem.replace(mut a.home_stage, critters.stage.Stage.new(1.0, 1.0))
-    a.place(a.home_window, mut stage, spot.bed.x, spot.bed.y)
+    stage.home = .Some(critters.stage.HomeView { kind, x: 0.0, z: 0.0, scale })
+    stage.crop = HOME_CROP
+    a.place(a.home_window, mut stage, bed, bed)
     a.display.draw_to(a.home_window, false)
     clear()
-    if alone > 0.0 {
-        stage.home = .Some(critters.stage.HomeView { kind: a.settings.kind, x: 0.0, z: 0.0, scale: alone })
-        a.painter.draw(stage, .None, critters.stage.Target { size })?
-    }
+    a.painter.draw(stage, .None, critters.stage.Target { size })?
     a.home_stage = move stage
-    a.display.present(a.home_window)
+    a.present(a.home_window, size)
+    false
 }

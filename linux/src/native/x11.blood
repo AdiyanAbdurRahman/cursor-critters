@@ -54,6 +54,9 @@ pub struct MonitorInfo {
     pub output_list: u64
 }
 
+/// `XRectangle`.
+@repr(C) @derive(Copy) pub struct Rectangle { pub x: i16, pub y: i16, pub width: u16, pub height: u16 }
+
 /// Xlib's own handler ends the program.
 @c_fn("critters_ignore_x_error")
 priv fn ignore_x_error(_display: u64, _event: u64) -> i32 { 0 }
@@ -86,6 +89,10 @@ pub extern service Sys {
     fn pending(d: Display) -> i32 = "XPending";
     fn next_event(d: Display, @ptr mut event: [u64]) -> i32 = "XNextEvent";
     fn query_pointer(d: Display, w: u64, @ptr mut root: [u64], @ptr mut child: [u64], @ptr mut root_x: [i32], @ptr mut root_y: [i32], @ptr mut x: [i32], @ptr mut y: [i32], @ptr mut mask: [u32]) -> i32 = "XQueryPointer";
+    fn query_tree(d: Display, w: u64, @ptr mut root: [u64], @ptr mut parent: [u64], @ptr mut children: [u64], @ptr mut n: [u32]) -> i32 = "XQueryTree";
+    /// `out` is an `XWindowAttributes`, 17 words long.
+    fn attributes(d: Display, w: u64, @ptr mut out: [u64]) -> i32 = "XGetWindowAttributes";
+    fn selection_owner(d: Display, selection: u64) -> u64 = "XGetSelectionOwner";
     fn intern_atom(d: Display, name: std.ffi.CStr, only_existing: i32) -> u64 = "XInternAtom";
     fn change_property(d: Display, w: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u64], n: i32) -> i32 = "XChangeProperty";
     fn change_text(d: Display, w: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u8], n: i32) -> i32 = "XChangeProperty";
@@ -94,6 +101,9 @@ pub extern service Sys {
     fn get_default(d: Display, program: std.ffi.CStr, option: std.ffi.CStr) -> Option<std.ffi.CStr> = "XGetDefault";
     fn keysym_to_keycode(d: Display, keysym: u64) -> u8 = "XKeysymToKeycode";
     fn lookup_keysym(@ptr mut event: [u64], index: i32) -> u64 = "XLookupKeysym";
+    fn refresh_keyboard(@ptr mut event: [u64]) -> i32 = "XRefreshKeyboardMapping";
+    fn tell_repeats_apart(d: Display, on: i32, supported: u64) -> i32 = "XkbSetDetectableAutoRepeat";
+    fn ungrab_key(d: Display, keycode: i32, modifiers: u32, w: u64) -> i32 = "XUngrabKey";
     fn grab_key(d: Display, keycode: i32, modifiers: u32, w: u64, owner_events: i32, pointer_mode: i32, keyboard_mode: i32) -> i32 = "XGrabKey";
     fn set_error_handler(handler: std.ffi.CFn<fn(u64, u64) -> i32>) -> u64 = "XSetErrorHandler";
     fn set_loss_handler(handler: std.ffi.CFn<fn(u64) -> i32>) -> u64 = "XSetIOErrorHandler";
@@ -102,7 +112,7 @@ pub extern service Sys {
     @c_symbol("critters_survive_x_loss") fn survive_loss() -> std.ffi.CFn<fn(u64, u64)>;
     fn create_font_cursor(d: Display, shape: u32) -> u64 = "XCreateFontCursor";
     fn define_cursor(d: Display, w: u64, cursor: u64) -> i32 = "XDefineCursor";
-    fn create_region(d: Display, rects: u64, n: i32) -> u64 = "XFixesCreateRegion";
+    fn create_region(d: Display, @ptr rects: Option<[Rectangle]>, n: i32) -> u64 = "XFixesCreateRegion";
     fn set_shape(d: Display, w: u64, kind: i32, x: i32, y: i32, shape: u64) = "XFixesSetWindowShapeRegion";
     fn destroy_region(d: Display, shape: u64) = "XFixesDestroyRegion";
     fn get_monitors(d: Display, w: u64, active: i32, @ptr mut n: [i32]) -> Option<std.ffi.Ptr<MonitorInfo>> = "XRRGetMonitors";
