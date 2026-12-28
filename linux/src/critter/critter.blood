@@ -1,0 +1,262 @@
+/// One living character: what it wears, how it moves this frame, and the matrices to draw it with.
+namespace critters.critter
+
+@derive(Copy, Eq) pub enum Rest { Awake, Sit, Sleep }
+/// Little scripted habits before bed.
+@derive(Copy, Eq) pub enum Habit { Yawn, Circle, Knead, Preen, Wiggle, Scratch }
+@derive(Copy) pub struct Act { pub habit: Habit, pub progress: f32 }
+
+/// What the character is asked to do this frame. Positions are relative to it, in world units.
+@derive(Copy)
+pub struct Control {
+    pub speed: f32 = 0.0
+    pub turn: f32 = 0.0
+    pub rest: Rest = .Awake
+    pub drag: bool = false
+    pub target: Option<math.Vec3> = .None
+    pub look_yaw: f32 = 0.0
+    pub look_pitch: f32 = 0.0
+    pub act: Option<Act> = .None
+    pub lift: f32 = 0.0
+}
+
+@derive(Copy) pub enum Event { Hit { at: math.Vec3 }, Straw { at: math.Vec3 } }
+
+/// Eased 0..1 amounts of each way of being.
+@derive(Copy)
+pub struct Mood { pub walk: f32 = 0.0, pub run: f32 = 0.0, pub sit: f32 = 0.0, pub sleep: f32 = 0.0, pub drag: f32 = 0.0 }
+
+/// What the face shader needs.
+@derive(Copy)
+pub struct Face { pub open: f32 = 1.0, pub look_x: f32 = 0.0, pub look_y: f32 = 0.0, pub happy: bool = false, pub mouth: f32 = 0.0, pub boil: f32 = 0.0 }
+
+@derive(Copy) priv struct Bone { at: math.Vec3, turn: math.Quat, size: math.Vec3 }
+@derive(Copy) priv struct Strike { t: f32, side: u64, landed: bool }
+@derive(Copy) priv struct Fidget { wait: f32, t: f32, kind: u64, amount: f32 }
+
+pub struct Critter {
+    pub kind: critters.species.Kind
+    pub body: critters.species.Body
+    pub pieces: Vec<Piece>
+    /// One matrix per bone, from rest position to where it is now.
+    pub skin: Vec<math.Mat4>
+    pub mood: Mood
+    pub face: Face
+    pub events: Vec<Event>
+    pub hop: f32
+    /// Seconds of happy eyes left.
+    pub happy: f32
+    priv bones: Vec<Bone>
+    priv world: Vec<math.Mat4>
+    priv jaw: math.Mat4
+    priv collar: math.Mat4
+    priv hat: math.Mat4
+    priv rng: std.rand.Rng
+    priv t: f32
+    priv phase: f32
+    priv blink: f32
+    priv lag: f32
+    priv hop_speed: f32
+    priv landing: f32
+    priv lift: f32
+    priv look_yaw: f32
+    priv look_pitch: f32
+    priv strike: Option<Strike>
+    priv next_side: u64
+    priv target: math.Vec3
+    priv fidget: Fidget
+    priv habit: Habit
+    priv habit_amount: f32
+    priv straw_wait: i32
+}
+
+pub fn Critter.new(kind: critters.species.Kind, look: critters.species.Look, seed: u64) -> Critter {
+    let body = critters.species.body(kind)
+    let count = body.bones.len()
+    let bones: Vec<Bone> = []
+    for i in 0..count {
+        let at = if body.parents[i] is .Some(p) { body.bones[i].sub(body.bones[p]) } else { body.bones[i] }
+        bones.push(Bone { at, turn: math.Quat.IDENTITY, size: math.Vec3.ONE })
+    }
+    let rng = std.rand.seeded(seed)
+    let t = rng.unit_f32() * 10.0
+    let c = Critter {
+        kind, pieces: [], bones, rng, t
+        skin: Vec.filled(count, math.Mat4.IDENTITY)
+        world: Vec.filled(count, math.Mat4.IDENTITY)
+        body
+        mood: Mood {}, face: Face {}, events: [], hop: 0.0, happy: 0.0
+        jaw: math.Mat4.IDENTITY, collar: math.Mat4.IDENTITY, hat: math.Mat4.IDENTITY
+        phase: 0.0, blink: 2.0, lag: 0.0, hop_speed: 0.0, landing: 0.0, lift: 0.0, look_yaw: 0.0, look_pitch: 0.0
+        strike: .None, next_side: 0, target: math.Vec3.new(0.0, 0.35, 1.2)
+        fidget: Fidget { wait: 5.0, t: 0.0, kind: 0, amount: 0.0 }
+        habit: .Yawn, habit_amount: 0.0, straw_wait: 0
+    }
+    c.wear(look)
+    c
+}
+
+/// Dresses it. Cheap to call again: meshes are cached by piece key.
+pub fn Critter.wear(mut c: Critter, look: critters.species.Look) {
+    c.hat = hat_frame(c.kind, c.body, look)
+    c.pieces = outfit(c.kind, c.body, look)
+}
+
+pub fn Critter.is_cat(c: Critter) -> bool { c.kind == .Cat }
+
+/// Strikes at `at`: a paw, a nibble or a peck.
+pub fn Critter.tap(mut c: Critter, at: math.Vec3) {
+    c.next_side = 1 - c.next_side
+    c.strike = .Some(Strike { t: 0.0, side: c.next_side, landed: false })
+    c.target = at
+}
+
+pub fn Critter.jump(mut c: Critter, speed: f32) { if c.hop <= 0.01 { c.hop_speed = speed } }
+
+/// A still pose for a portrait.
+pub fn Critter.pose_for_portrait(mut c: Critter) {
+    c.mood = Mood {}
+    c.blink = 9.0
+    c.t = 2.4
+    c.happy = 0.0
+    c.update(0.001, Control {})
+}
+
+pub fn Critter.head_top(c: Critter) -> math.Vec3 { c.world[critters.species.HEAD].transform_point3(math.Vec3.ZERO) }
+pub fn Critter.body_z(c: Critter) -> f32 { c.bones[critters.species.BODY].at.z }
+
+/// The matrix a rigid piece is drawn with.
+pub fn Critter.matrix(c: Critter, mount: Mount) -> math.Mat4 {
+    match mount {
+        .Skinned => math.Mat4.IDENTITY
+        .Bone(i) => c.skin[i]
+        .Jaw => c.jaw
+        .Collar => c.collar
+        .Hat => c.skin[critters.species.HEAD].mul(c.hat)
+    }
+}
+
+priv fn ease(mut value: f32, goal: f32, rate: f32, dt: f32) { value = damp(value, goal, rate, dt) }
+
+pub fn Critter.update(mut c: Critter, dt_raw: f32, k: Control) {
+    let dt = std.f32.min(dt_raw, 0.05)
+    c.t += dt
+    let speed = k.speed.abs()
+    let cat = c.is_cat()
+    ease(mut c.mood.walk, smooth(0.12, 0.6, speed), 12.0, dt)
+    ease(mut c.mood.run, smooth(2.6, 4.2, speed), 8.0, dt)
+    ease(mut c.mood.sit, if k.rest == .Sit { 1.0 } else { 0.0 }, 6.0, dt)
+    ease(mut c.mood.sleep, if k.rest == .Sleep { 1.0 } else { 0.0 }, if k.rest == .Sleep { 3.0 } else { 9.0 }, dt)
+    ease(mut c.mood.drag, if k.drag { 1.0 } else { 0.0 }, 14.0, dt)
+    let w = c.mood
+    let stride = mix(0.62, if cat { 1.75 } else { 1.25 }, w.run) // ground covered per cycle
+    let forward: f32 = if k.speed < 0.0 { -1.0 } else { 1.0 }
+    c.phase += dt * forward * std.f32.min(speed / stride, mix(2.6, 3.7, w.run))
+    ease(mut c.lag, std.f32.clamp(k.turn, -6.0, 6.0), 7.0, dt)
+    if c.hop_speed != 0.0 || c.hop > 0.0 {
+        c.hop_speed -= 15.0 * dt
+        c.hop += c.hop_speed * dt
+        if c.hop <= 0.0 { c.hop = 0.0; c.hop_speed = 0.0; c.landing = 1.0 }
+    }
+    ease(mut c.landing, 0.0, 10.0, dt)
+    if k.target is .Some(at) { c.target = c.target.lerp(at, 1.0 - (-40.0 * dt).exp()) }
+    update_fidget(mut c, dt, k.rest != .Sleep && speed < 0.1 && !k.drag && c.strike.is_none())
+    ease(mut c.look_yaw, std.f32.clamp(k.look_yaw, -0.75, 0.75) * (1.0 - w.sleep), 9.0, dt)
+    ease(mut c.look_pitch, std.f32.clamp(k.look_pitch, -0.45, 0.45) * (1.0 - w.sleep), 9.0, dt)
+    let wanted: f32 = if k.act is .Some(act) {
+        c.habit = act.habit
+        smooth(0.0, 0.16, act.progress) * smooth(1.0, 0.86, act.progress)
+    } else { 0.0 }
+    ease(mut c.habit_amount, wanted, 16.0, dt)
+    if c.habit_amount > 0.01 { c.fidget.t = 0.0; c.fidget.amount = 0.0 }
+    if c.strike is .Some(s) {
+        let t = s.t + dt / (if cat { 0.4 } else { 0.36 })
+        c.strike = if t >= 1.0 { .None } else { .Some(Strike { t, ..s }) }
+    }
+    update_face(mut c, dt)
+    ease(mut c.lift, k.lift, 9.0, dt)
+    let mouth = if cat { pose_cat(mut c) } else { pose_bird(mut c) }
+    c.face.mouth = mouth
+    let squash = 1.0 - 0.16 * c.landing + std.f32.clamp(c.hop_speed * 0.03, -0.08, 0.08)
+    let wide = 1.0 / squash.sqrt()
+    let root = math.Mat4.from_scale_rotation_translation(math.Vec3.new(wide, squash, wide), math.Quat.IDENTITY, math.Vec3.new(0.0, c.hop + c.lift, 0.0))
+    settle(mut c, root, mouth)
+}
+
+priv fn update_fidget(mut c: Critter, dt: f32, calm: bool) {
+    let f = c.fidget
+    if !calm {
+        f.t = 0.0
+        f.wait = 3.0 + c.rng.unit_f32() * 4.0
+    } else {
+        f.wait -= dt
+        if f.wait < 0.0 {
+            f.t += dt / (if f.kind == 0 { 2.4 } else { 1.1 })
+            if f.t >= 1.0 { f = Fidget { t: 0.0, wait: 3.0 + c.rng.unit_f32() * 6.0, kind: c.rng.below(3), amount: 0.0 } }
+        }
+    }
+    f.amount = if f.t > 0.0 { smooth(0.0, 0.18, f.t) * smooth(1.0, 0.82, f.t) } else { 0.0 }
+    c.fidget = f
+}
+
+priv fn update_face(mut c: Critter, dt: f32) {
+    let w = c.mood
+    c.blink -= dt
+    if c.blink < -0.13 { c.blink = 1.6 + c.rng.unit_f32() * 3.6 }
+    let shut: f32 = match c.habit { .Yawn => 1.0, .Knead => 0.45, .Circle | .Preen | .Wiggle | .Scratch => 0.0 }
+    let awake: f32 = if c.blink < 0.0 { 0.0 } else { 1.0 }
+    c.happy = std.f32.max(0.0, c.happy - dt)
+    c.face.open = awake * (1.0 - smooth(0.3, 0.7, w.sleep)) * (1.0 - 0.12 * w.sit) * (1.0 - c.habit_amount * shut)
+    c.face.look_x = std.f32.clamp(c.look_yaw * 1.3 + c.lag * 0.05, -1.0, 1.0)
+    c.face.look_y = std.f32.clamp(-c.look_pitch * 2.0, -1.0, 1.0)
+    c.face.happy = c.happy > 0.0 && w.sleep < 0.3
+    // The ink redraws itself a few times a second, like hand animation.
+    c.face.boil = std.f32.rem_euclid((c.t * (if w.sleep > 0.5 { 2.0 } else { 6.0 })).floor(), 64.0)
+}
+
+/// Turns bone poses into matrices.
+priv fn settle(mut c: Critter, root: math.Mat4, mouth: f32) {
+    for i in 0..c.bones.len() {
+        let b = c.bones[i]
+        let local = math.Mat4.from_scale_rotation_translation(b.size, b.turn, b.at)
+        let world = if c.body.parents[i] is .Some(p) { c.world[p].mul(local) } else { root.mul(local) }
+        c.world[i] = world
+        c.skin[i] = world.mul(math.Mat4.from_translation(c.body.bones[i].neg()))
+    }
+    let head = critters.species.HEAD
+    // The lower beak hinges at the back of the mouth.
+    let hinge = math.Vec3.new(0.0, c.body.beak.y - 0.02, 0.55)
+    let swing = math.Quat.from_rotation_x(mouth * 0.5)
+    c.jaw = c.skin[head].mul(math.Mat4.from_rotation_translation(swing, hinge.sub(swing.mul_vec3(hinge))))
+    let rest = c.body.neck.at
+    let k: f32 = if c.is_cat() { 0.42 } else { 0.5 }
+    let on_body = on_body(c, rest)
+    let on_head = c.bones[head].turn.mul_vec3(rest.sub(c.body.bones[head])).add(c.bones[head].at)
+    let turn = c.bones[critters.species.BODY].turn.slerp(c.bones[head].turn, k)
+    if !c.is_cat() { turn = turn.slerp(c.bones[critters.species.NECK].turn, 0.6) }
+    c.collar = root.mul(math.Mat4.from_rotation_translation(turn, on_body.lerp(on_head, k)))
+}
+
+/// Where a rest-pose point on the body is now.
+priv fn on_body(c: Critter, rest: math.Vec3) -> math.Vec3 {
+    let b = c.bones[critters.species.BODY]
+    b.turn.mul_vec3(rest.sub(c.body.bones[critters.species.BODY])).add(b.at)
+}
+
+/// Stretches a limb from `from` to `to`; `length` is its rest length.
+priv fn aim(mut b: Bone, from: math.Vec3, to: math.Vec3, length: f32) {
+    let d = to.sub(from)
+    let reach = std.f32.max(d.length(), 0.001)
+    let wide = std.f32.clamp(1.0 / (reach / length).sqrt(), 0.86, 1.1)
+    b = Bone { at: from, turn: math.Quat.from_rotation_arc(math.Vec3.NEG_Y, d.scale(1.0 / reach)), size: math.Vec3.new(wide, reach / length, wide) }
+}
+
+/// Yaw, then pitch, then roll.
+priv fn turned(pitch: f32, yaw: f32, roll: f32) -> math.Quat { math.Quat.from_euler(.Yxz, yaw, pitch, roll) }
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+priv fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+priv fn damp(a: f32, b: f32, rate: f32, dt: f32) -> f32 { mix(b, a, (-rate * dt).exp()) }

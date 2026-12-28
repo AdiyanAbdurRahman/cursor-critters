@@ -1,0 +1,41 @@
+namespace critters.ui
+
+/// The text styles baked into the font atlas, in the order of tools/bake_fonts.py.
+@derive(Copy, Eq) pub enum Style { Title, Tab, Big, Heading, Button, Link, Hint, Name, Body, Chip, Label }
+
+priv fn style_index(s: Style) -> u64 {
+    match s { .Title => 0, .Tab => 1, .Big => 2, .Heading => 3, .Button => 4, .Link => 5, .Hint => 6, .Name => 7, .Body => 8, .Chip => 9, .Label => 10 }
+}
+
+priv const STYLES: u64 = 11
+priv const LETTERS: u64 = 95
+
+@derive(Copy) priv struct Glyph { x: f32, y: f32, width: f32, height: f32, left: f32, top: f32, advance: f32 }
+
+priv struct Font { width: u64, height: u64, glyphs: Vec<Glyph>, pixels: Vec<u8> }
+
+priv fn signed(b: u8) -> f32 { if b < 128 { b.to_f32() } else { b.to_f32() - 256.0 } }
+
+priv fn unpack() -> Vec<u8> {
+    let packed = std.enc.base64_decode_vec(FONT_DATA, .Standard) ?? []
+    std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options {}) ?? []
+}
+
+/// One glyph list per density: ordinary screens first, then high-density ones.
+priv fn load_font() -> Font {
+    let data = unpack()
+    let r = std.bytes.Reader.new(data)
+    let width = (r.u16_le() ?? 1).to_u64()
+    let height = (r.u16_le() ?? 1).to_u64()
+    let _ = r.skip(STYLES * 2)
+    let glyphs: Vec<Glyph> = []
+    for _ in 0..STYLES * LETTERS * 2 {
+        glyphs.push(Glyph {
+            x: (r.u16_le() ?? 0).to_f32(), y: (r.u16_le() ?? 0).to_f32(), width: (r.u8() ?? 0).to_f32(), height: (r.u8() ?? 0).to_f32()
+            left: signed(r.u8() ?? 0), top: signed(r.u8() ?? 0), advance: (r.u16_le() ?? 0).to_f32() / 64.0
+        })
+    }
+    let start = r.pos()
+    let pixels = data[start..].to_vec()
+    Font { width, height, glyphs, pixels }
+}

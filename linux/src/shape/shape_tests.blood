@@ -1,0 +1,41 @@
+namespace critters.shape
+
+/// Every edge of a closed surface is shared by exactly two triangles, once in each direction.
+priv fn is_closed(m: Mesh) -> bool {
+    let edges: Map<u64, i64> = Map.new()
+    let i: u64 = 0
+    while i < m.indices.len() {
+        for k in 0..3u64 {
+            let a = m.indices[i + k].to_u64()
+            let b = m.indices[i + (k + 1) % 3].to_u64()
+            let (key, step): (u64, i64) = if a < b { (a << 32 | b, 1) } else { (b << 32 | a, -1) }
+            let sum = edges.get_cloned(key) ?? 0
+            edges.insert(key, sum + step)
+        }
+        i += 3
+    }
+    for n in edges.values_view() { if n != 0 { return false } }
+    m.indices.len() > 0
+}
+
+test "a ball meshes to a closed surface on its radius" {
+    let m = mesh([ball(v(0.1, 0.5, -0.2), v(0.4, 0.4, 0.4), 0.05)], 0.05, 0)
+    assert is_closed(m)
+    for i in 0..m.vertex_count() {
+        let at = i * STRIDE
+        let r = v(m.vertices[at], m.vertices[at + 1], m.vertices[at + 2]).distance(v(0.1, 0.5, -0.2))
+        assert (r - 0.4).abs() < 0.004
+    }
+}
+
+test "vertices follow the bone of the part they sit on" {
+    let left = Part { bone: 1, ..ball(v(-1.0, 0.0, 0.0), v(0.3, 0.3, 0.3), 0.05) }
+    let right = Part { bone: 2, ..ball(v(1.0, 0.0, 0.0), v(0.3, 0.3, 0.3), 0.05) }
+    let m = mesh([left, right], 0.06, 3)
+    for i in 0..m.vertex_count() {
+        let at = i * STRIDE
+        let want: f32 = if m.vertices[at] < 0.0 { 1.0 } else { 2.0 }
+        assert m.vertices[at + 10] == want
+        assert m.vertices[at + 14] > 0.99
+    }
+}

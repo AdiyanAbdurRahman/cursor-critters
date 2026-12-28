@@ -1,0 +1,129 @@
+/// The cast: body plans, colors, patterns, ready-made looks and homes.
+namespace critters.species
+
+@derive(Copy, Eq, std.Json, Show) pub enum Kind { @std.Json(rename_all: "snake_case") Cat, Duck, Chicken }
+@derive(Copy, Eq, std.Json) pub enum Neck { @std.Json(rename_all: "snake_case") Nothing, Bell, Bow, Bandana, Scarf }
+@derive(Copy, Eq, std.Json) pub enum Hat { @std.Json(rename_all: "snake_case") Nothing, Flower, Ribbon, Party, Crown, Beanie }
+@derive(Copy, Eq, std.Json) pub enum Glasses { @std.Json(rename_all: "snake_case") Nothing, Round, Shades }
+
+pub const KINDS: [Kind; 3] = [.Cat, .Duck, .Chicken]
+pub const INK: u32 = 0x2b1a2e
+pub const WHITE: u32 = 0xffffff
+
+pub fn Kind.index(k: Kind) -> u64 { match k { .Cat => 0, .Duck => 1, .Chicken => 2 } }
+pub fn Kind.name(k: Kind) -> str { match k { .Cat => "Cat", .Duck => "Duck", .Chicken => "Chicken" } }
+pub fn Kind.from_name(name: str) -> Option<Kind> {
+    for k in KINDS { if k.name() == name { return .Some(k) } }
+    .None
+}
+
+/// Colors are 0xRRGGBB.
+@derive(Copy, Eq, std.Json)
+pub struct Look {
+    pub pattern: u32 = 0
+    pub a: u32 = 0xffffff
+    pub b: u32 = 0xffffff
+    pub c: u32 = 0xffffff
+    pub d: u32 = 0xffb52e
+    pub e: u32 = 0xee3e46
+    pub eye: u32 = 0x4a3030
+    pub neck: Neck = .Nothing
+    pub neck_color: u32 = 0xef4056
+    pub hat: Hat = .Nothing
+    pub hat_color: u32 = 0xef4056
+    pub glasses: Glasses = .Nothing
+    pub glasses_color: u32 = 0x2b1a2e
+}
+
+/// Which color of a look a swatch row edits.
+@derive(Copy, Eq) pub enum Slot { A, B, C, D, E, Eye, Neck, Hat, Glasses }
+
+pub fn Look.color(l: Look, slot: Slot) -> u32 {
+    match slot { .A => l.a, .B => l.b, .C => l.c, .D => l.d, .E => l.e, .Eye => l.eye, .Neck => l.neck_color, .Hat => l.hat_color, .Glasses => l.glasses_color }
+}
+
+pub fn Look.with_color(l: Look, slot: Slot, color: u32) -> Look {
+    match slot {
+        .A => Look { a: color, ..l }
+        .B => Look { b: color, ..l }
+        .C => Look { c: color, ..l }
+        .D => Look { d: color, ..l }
+        .E => Look { e: color, ..l }
+        .Eye => Look { eye: color, ..l }
+        .Neck => Look { neck_color: color, ..l }
+        .Hat => Look { hat_color: color, ..l }
+        .Glasses => Look { glasses_color: color, ..l }
+    }
+}
+
+/// How a surface is painted. The shader has one variant for each.
+@derive(Copy, Eq) pub enum Paint { Plain, Cat, Duck, Chicken, Wing, Stripes, Spots, Shingles, Straw, Planks }
+pub fn Paint.index(p: Paint) -> u64 {
+    match p { .Plain => 0, .Cat => 1, .Duck => 2, .Chicken => 3, .Wing => 4, .Stripes => 5, .Spots => 6, .Shingles => 7, .Straw => 8, .Planks => 9 }
+}
+
+/// Where a rigid piece takes its color from.
+@derive(Copy, Eq) pub enum Tint { Bill, BillShade, Comb, Wing, Tail }
+@derive(Copy, Eq) pub enum Role { Fixed, Jaw, Comb }
+
+pub struct Rigid {
+    pub name: str
+    pub bone: u64
+    pub tint: Tint
+    pub role: Role = .Fixed
+    pub parts: Vec<critters.shape.Part>
+}
+
+@derive(Copy) pub struct NeckFit { pub at: math.Vec3, pub radius: f32, pub tilt: f32, pub depth: f32 = 1.0 }
+@derive(Copy) pub struct HatFit { pub at: math.Vec3, pub tilt: f32, pub scale: f32 }
+/// Eyes sit at these angles on the head ellipsoid.
+@derive(Copy) pub struct EyeFit { pub yaw: f32, pub pitch: f32, pub radius: f32 }
+
+pub struct Body {
+    pub paint: Paint
+    pub head_at: math.Vec3
+    pub head_size: math.Vec3
+    /// Rest positions. Bone 0 is the body and bone 1 the head.
+    pub bones: Vec<math.Vec3>
+    pub parents: Vec<Option<u64>>
+    pub parts: Vec<critters.shape.Part>
+    pub rigid: Vec<Rigid>
+    pub beak: math.Vec3
+    pub neck: NeckFit
+    pub hat: HatFit
+    pub eye: EyeFit
+}
+
+pub const BODY: u64 = 0
+pub const HEAD: u64 = 1
+/// Cat bones: four legs, four paws, two ears, five tail links.
+pub const CAT_LEG: u64 = 2
+pub const CAT_PAW: u64 = 6
+pub const CAT_EAR: u64 = 10
+pub const CAT_TAIL: u64 = 12
+/// Bird bones.
+pub const NECK: u64 = 2
+pub const BIRD_TAIL: u64 = 3
+pub const BIRD_LEG: u64 = 4
+pub const BIRD_FOOT: u64 = 6
+pub const WING: u64 = 8
+
+pub fn body(kind: Kind) -> Body {
+    match kind { .Cat => cat(), .Duck => duck(), .Chicken => chicken() }
+}
+
+pub struct Swatch { pub slot: Slot, pub name: str }
+pub struct Ready { pub name: str, pub look: Look }
+
+/// What the studio offers for a character.
+pub struct Closet {
+    pub patterns: Vec<str>
+    pub swatches: Vec<Swatch>
+    pub looks: Vec<Ready>
+}
+
+pub fn closet(kind: Kind) -> Closet {
+    match kind { .Cat => cat_closet(), .Duck => duck_closet(), .Chicken => chicken_closet() }
+}
+
+pub fn default_look(kind: Kind) -> Look { closet(kind).looks[0].look }

@@ -1,0 +1,236 @@
+/// The window where you dress the character and set how it behaves. It runs as its own process and
+/// keeps in step with the app over the link.
+namespace critters.studio
+
+priv const ASIDE: f32 = 396.0
+priv const PAPER: u32 = 0xffffff
+priv const SHEET: u32 = 0xe9eff4
+priv const SHEET_HOVER: u32 = 0xdbe4ec
+priv const INK: u32 = 0x2b1a2e
+priv const SOFT: u32 = 0x6d6276
+priv const DEEP: u32 = 0x1f5d56
+priv const TOMATO: u32 = 0xef4056
+priv const YOLK: u32 = 0xffd23e
+priv const PORTRAIT: i32 = 200
+
+@derive(Copy, Eq) priv enum Tab { Look, Desk }
+@derive(Copy, Eq) priv enum Action { Stand, Walk, Run, Tap, Grab, Rest, Sleep }
+
+@derive(Copy)
+priv struct Mouse {
+    x: f32 = -1.0
+    y: f32 = -1.0
+    down: bool = false
+    /// Where the button last went down.
+    from_x: f32 = -1.0
+    from_y: f32 = -1.0
+    /// True for the one frame in which the button went down, or came up.
+    pressed: bool = false
+    released: bool = false
+    wheel: f32 = 0.0
+}
+
+/// A small still picture of a character, redrawn when its look changes.
+@derive(Copy) priv struct Portrait { picture: critters.ui.Picture, shows: Option<(critters.species.Kind, critters.species.Look)> }
+
+@derive(Copy) priv struct Picker { slot: critters.species.Slot, hue: f32, saturation: f32, value: f32, x: f32, y: f32 }
+
+/// The preview's own camera and little play.
+priv struct Preview {
+    critter: critters.critter.Critter
+    stage: critters.stage.Stage
+    action: Action
+    /// Seconds into the bedtime preview.
+    bedtime: f32
+    pop: f32
+    yaw: f32
+    elevation: f32
+    spin: f32
+    zoom: f32
+    held: bool
+    travel: f32
+    last: (f32, f32)
+}
+
+pub struct Studio {
+    priv display: critters.display.Display
+    priv window: critters.display.Window
+    priv canvas: critters.ui.Canvas
+    priv painter: critters.stage.Painter
+    priv app: critters.link.Peer
+    priv settings: critters.settings.Settings
+    /// Settings the app hasn't heard about yet.
+    priv changed: bool
+    priv found: bool
+    /// Only GNOME has the extension that can find the pointer under Wayland.
+    priv gnome: bool
+    priv tab: Tab
+    priv scroll: f32
+    priv page_height: f32
+    priv mouse: Mouse
+    priv cursor: critters.display.Cursor
+    priv hot: bool
+    priv preview: Preview
+    /// Three characters, then the six ready-made looks.
+    priv portraits: Vec<Portrait>
+    priv picker: Option<Picker>
+    priv rng: std.rand.Rng
+    priv closing: bool
+}
+
+pub fn open(move app: critters.link.Peer, gnome: bool) -> Studio
+needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys }
+fails { critters.display.Error, critters.gl.ShaderError } {
+    app.send(.Hello)
+    let settings = critters.settings.Settings.new()
+    let scale: f32 = 1.0
+    // The app answers at once, with the settings last.
+    let known = false
+    while !known && !app.is_gone() {
+        let news = app.wait(-1, 1000)
+        if news.is_empty() { break }
+        for m in news {
+            if m is .Density(pixels) { scale = pixels }
+            if m is .Settings(text) { settings = critters.settings.parse(text) ?? settings; known = true }
+        }
+    }
+    let display = critters.display.open()?
+    // Text is baked for ordinary and double density.
+    let density: i32 = if scale >= 1.5 { 2 } else { 1 }
+    let window = display.new_window_titled("Cursor Critters", 1124 * density, 720 * density, 884 * density, 560 * density)
+    display.draw_to(window, true)
+    let canvas = critters.ui.Canvas.new(density)?
+    canvas.width = 1124.0
+    canvas.height = 720.0
+    let seed = std.perf.now_ns()
+    Studio {
+        display, window, canvas, app, settings
+        painter: critters.stage.Painter.new()?
+        changed: false, found: true, gnome, tab: .Look, scroll: 0.0, page_height: 0.0, mouse: Mouse {}, cursor: .Arrow, hot: false
+        preview: Preview {
+            critter: critters.critter.Critter.new(settings.kind, settings.look(), seed), stage: critters.stage.Stage.new(3.7, 150.0)
+            action: .Stand, bedtime: 0.0, pop: 0.0, yaw: 0.0, elevation: critters.follower.ELEVATION, spin: 0.0, zoom: 3.7, held: false, travel: 0.0, last: (0.0, 0.0)
+        }
+        portraits: [Portrait { picture: critters.ui.new_picture(PORTRAIT * density), shows: .None } for _ in 0..9u64]
+        picker: .None, rng: std.rand.seeded(seed), closing: false
+    }
+}
+
+/// Runs until the window or the app closes.
+pub fn Studio.run(mut s: Studio) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys } fails { critters.gl.ShaderError } {
+    let last = std.perf.now_ns()
+    while !s.closing && !s.app.is_gone() {
+        for m in s.app.wait(-1, 0) { hear(mut s, m) }
+        read_events(mut s)
+        let now = std.perf.now_ns()
+        frame(mut s, std.f32.min(0.05, (now - last).to_f32() / 1.0e9))?
+        last = now
+        if s.changed {
+            s.changed = false
+            s.app.send(.Settings(s.settings.to_text()))
+        }
+    }
+    s.display.close_window(s.window)
+    s.display.flush()
+}
+
+priv fn hear(mut s: Studio, m: critters.link.Message) needs { critters.x11.Sys } {
+    match m {
+        .Settings(text) => if critters.settings.parse(text) is .Some(new) && new != s.settings {
+            let old = s.settings
+            s.settings = new
+            if new.kind != old.kind { show_kind(mut s) } else { s.preview.critter.wear(new.look()) }
+        }
+        .PointerFound(found) => { s.found = found }
+        .Raise => s.display.focus(s.window)
+        .Hello | .Pointer | .Toggle | .OpenStudio | .Quit | .Choose | .AskPointer | .State | .Density => {}
+    }
+}
+
+priv fn read_events(mut s: Studio) needs { critters.x11.Sys } {
+    let d = s.canvas.density
+    s.mouse.pressed = false
+    s.mouse.released = false
+    s.mouse.wheel = 0.0
+    while s.display.next_event() is .Some(e) {
+        match e {
+            .Motion { x, y } => { s.mouse.x = x.to_f32() / d; s.mouse.y = y.to_f32() / d }
+            .Press { button, x, y } => {
+                if button == 1 {
+                    s.mouse = Mouse { x: x.to_f32() / d, y: y.to_f32() / d, from_x: x.to_f32() / d, from_y: y.to_f32() / d, down: true, pressed: true, ..s.mouse }
+                    // Leave a click that starts and ends between two frames for the next one.
+                    return
+                }
+                if button == 4 { s.mouse.wheel -= 1.0 }
+                if button == 5 { s.mouse.wheel += 1.0 }
+            }
+            .Release { button, x, y } => if button == 1 {
+                s.mouse = Mouse { x: x.to_f32() / d, y: y.to_f32() / d, down: false, released: true, ..s.mouse }
+                return
+            }
+            .Leave => if !s.mouse.down { s.mouse.x = -1.0; s.mouse.y = -1.0 }
+            .Resize { width, height } => { s.canvas.width = width.to_f32() / d; s.canvas.height = height.to_f32() / d }
+            .Key { symbol, .. } => if symbol == 0xff1b { s.picker = .None }
+            .Close => { s.closing = true }
+        }
+    }
+}
+
+priv fn change(mut s: Studio, new: critters.settings.Settings) {
+    if new == s.settings { return }
+    s.settings = new
+    s.changed = true
+}
+
+priv fn set_look(mut s: Studio, look: critters.species.Look) {
+    change(mut s, s.settings.with_look(look))
+    s.preview.critter.wear(look)
+}
+
+priv fn show_kind(mut s: Studio) {
+    s.preview.critter = critters.critter.Critter.new(s.settings.kind, s.settings.look(), std.perf.now_ns())
+    s.preview.critter.jump(2.2)
+    s.picker = .None
+    s.scroll = 0.0
+}
+
+priv fn frame(mut s: Studio, dt: f32) needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } fails { critters.gl.ShaderError } {
+    draw_one_portrait(mut s)?
+    s.hot = false
+    let left = critters.ui.area(0.0, 0.0, s.canvas.width - ASIDE, s.canvas.height)
+    s.canvas.begin()
+    s.canvas.shape(left, 0.0, 0, 1.0, 0.0, .CuttingMat)
+    draw_preview(mut s, left, dt)?
+    s.canvas.begin()
+    draw_left(mut s, left)
+    draw_aside(mut s, critters.ui.area(left.width, 0.0, ASIDE, s.canvas.height))
+    draw_picker(mut s)
+    let cursor: critters.display.Cursor = if s.hot { .Hand } else { .Arrow }
+    if cursor != s.cursor {
+        s.cursor = cursor
+        s.display.set_cursor(s.window, cursor)
+    }
+    s.display.present(s.window)
+}
+
+/// Portraits take a moment to build, so only one is drawn per frame.
+priv fn draw_one_portrait(mut s: Studio) needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    let kind = s.settings.kind
+    let looks = critters.species.closet(kind).looks
+    for i in 0..s.portraits.len() {
+        let want: (critters.species.Kind, critters.species.Look) = if i < 3 { (critters.species.KINDS[i], s.settings.look_of(critters.species.KINDS[i])) } else { (kind, looks[i - 3].look) }
+        if s.portraits[i].shows == .Some(want) { continue }
+        // While a color is being dragged, the preview is enough.
+        if s.mouse.down && s.portraits[i].shows.is_some() { continue }
+        let picture = s.portraits[i].picture
+        let who = critters.critter.Critter.new(want.0, want.1, 1)
+        who.pose_for_portrait()
+        let stage = critters.stage.Stage.new(3.0, 66.7)
+        stage.heading = 0.45
+        stage.tick(0.001, mut who, math.Vec3.ZERO)
+        picture.clear()
+        s.painter.draw(stage, .Some(who), critters.stage.Target { framebuffer: picture.framebuffer, size: picture.size })?
+        s.portraits[i].shows = .Some(want)
+        return
+    }
+}

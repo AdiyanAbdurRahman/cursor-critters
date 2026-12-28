@@ -1,0 +1,244 @@
+/// The screen: X11 windows drawn with OpenGL. On Wayland this goes through XWayland, because only an
+/// X11 window may place itself, float above everything and let clicks through.
+namespace critters.display
+
+@derive(Copy, Eq) pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x.to_f32() && x < (r.x + r.width).to_f32() && y >= r.y.to_f32() && y < (r.y + r.height).to_f32()
+}
+
+priv fn overlap(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    Rect { x, y, width: std.num.min(a.x + a.width, b.x + b.width) - x, height: std.num.min(a.y + a.height, b.y + b.height) - y }
+}
+
+/// A monitor, and the part of it that panels and docks leave free.
+@derive(Copy) pub struct Monitor { pub bounds: Rect, pub free: Rect }
+
+pub struct Error { pub reason: str }
+
+pub struct Display {
+    priv x: critters.x11.Display
+    priv root: u64
+    priv visual: critters.x11.VisualInfo
+    priv colormap: u64
+    priv egl: u64
+    priv config: u64
+    priv context: u64
+    priv close_atom: u64
+}
+
+@derive(Copy) pub struct Window { pub id: u64, priv surface: u64 }
+
+@derive(Copy)
+pub enum Event {
+    Motion { x: i32, y: i32 }
+    Press { button: u32, x: i32, y: i32 }
+    Release { button: u32, x: i32, y: i32 }
+    Leave
+    /// `on_root` when it is the global shortcut.
+    Key { symbol: u64, on_root: bool }
+    Resize { width: i32, height: i32 }
+    Close
+}
+
+@derive(Copy) pub struct Pointer { pub x: i32, pub y: i32, pub down: bool }
+
+pub fn open() -> Display needs { critters.x11.Sys, critters.gl.Egl } fails { Error } {
+    let .Some(x) = critters.x11.Sys.open(.None) else { fail Error { reason: "no X11 display. On Wayland, XWayland has to be running" } }
+    // A window that vanished or a shortcut someone else owns is no reason to quit.
+    let _ = critters.x11.Sys.set_error_handler(critters.x11.Sys.ignore_error())
+    let root = critters.x11.Sys.root(x)
+    let visual = critters.x11.VisualInfo {}
+    if critters.x11.Sys.match_visual(x, critters.x11.Sys.screen(x), 32, 4, mut visual) == 0 { fail Error { reason: "this display has no transparent windows" } }
+    let egl = critters.gl.Egl.get_display(0x31d5, x, .None)
+    let major: [i32; 1] = [0]
+    let minor: [i32; 1] = [0]
+    if critters.gl.Egl.initialize(egl, mut major, mut minor) == 0 { fail Error { reason: "OpenGL would not start" } }
+    let _ = critters.gl.Egl.bind_api(0x30a0)
+    let config = config_for(egl, visual.id)?
+    let context = critters.gl.Egl.create_context(egl, config, 0, [0x3098, 3, 0x3038])
+    if context == 0 { fail Error { reason: "this graphics driver has no OpenGL ES 3" } }
+    Display { x, root, visual, colormap: critters.x11.Sys.create_colormap(x, root, visual.visual, 0), egl, config, context, close_atom: critters.x11.Sys.intern_atom(x, c"WM_DELETE_WINDOW", 0) }
+}
+
+/// The GL setup whose windows use the see-through visual.
+priv fn config_for(egl: u64, visual: u64) -> u64 needs { critters.gl.Egl } fails { Error } {
+    let configs: Vec<u64> = Vec.filled(256, 0)
+    let n: [i32; 1] = [0]
+    let _ = critters.gl.Egl.choose_config(egl, [0x3033, 4, 0x3040, 0x40, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038], mut configs, 256, mut n)
+    for i in 0..n[0].to_u64() {
+        let id: [i32; 1] = [0]
+        let _ = critters.gl.Egl.config_attrib(egl, configs[i], 0x302e, mut id)
+        if id[0].to_u64() == visual { return configs[i] }
+    }
+    fail Error { reason: "OpenGL has no transparent windows here" }
+}
+
+priv fn Display.new_window(d: Display, at: Rect, attributes: critters.x11.WindowAttributes) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
+    // Back pixel, border pixel, override redirect, event mask, colormap.
+    let id = critters.x11.Sys.create_window(d.x, d.root, at.x, at.y, at.width.to_u32(), at.height.to_u32(), 0, 32, 1, d.visual.visual, 0x2a0a, critters.x11.WindowAttributes { colormap: d.colormap, ..attributes })
+    Window { id, surface: critters.gl.Egl.create_surface(d.egl, d.config, id, .None) }
+}
+
+/// A window above everything that clicks pass straight through. Starts hidden.
+pub fn Display.new_overlay(d: Display, width: i32, height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
+    let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { override_redirect: 1 })
+    let nowhere = critters.x11.Sys.create_region(d.x, 0, 0)
+    critters.x11.Sys.set_shape(d.x, w.id, 2, 0, 0, nowhere)
+    critters.x11.Sys.destroy_region(d.x, nowhere)
+    w
+}
+
+/// An ordinary window with a title bar.
+pub fn Display.new_window_titled(d: Display, title: str, width: i32, height: i32, least_width: i32, least_height: i32) -> Window needs { critters.x11.Sys, critters.gl.Egl } {
+    // Keys, buttons, motion, leaving, and size changes.
+    let w = d.new_window(Rect { x: 0, y: 0, width, height }, critters.x11.WindowAttributes { event_mask: 0x20000 | 0x1 | 0x4 | 0x8 | 0x20 | 0x40 })
+    let _ = critters.x11.Sys.change_property(d.x, w.id, critters.x11.Sys.intern_atom(d.x, c"WM_PROTOCOLS", 0), 4, 32, 0, [d.close_atom], 1)
+    let _ = critters.x11.Sys.change_text(d.x, w.id, 39, 31, 8, 0, title, title.len().to_i32())
+    let class = "cursor-critters\0cursor-critters\0"
+    let _ = critters.x11.Sys.change_text(d.x, w.id, 67, 31, 8, 0, class, class.len().to_i32())
+    let hints: [u64; 18] = [0; 18]
+    hints[0] = 16
+    hints[5] = least_width.to_u64()
+    hints[6] = least_height.to_u64()
+    let _ = critters.x11.Sys.change_property(d.x, w.id, 40, 41, 32, 0, hints, 18)
+    let _ = critters.x11.Sys.map(d.x, w.id)
+    w
+}
+
+pub fn Display.close_window(d: Display, w: Window) needs { critters.x11.Sys, critters.gl.Egl } {
+    let _ = critters.gl.Egl.make_current(d.egl, 0, 0, d.context)
+    let _ = critters.gl.Egl.destroy_surface(d.egl, w.surface)
+    let _ = critters.x11.Sys.destroy_window(d.x, w.id)
+}
+
+pub fn Display.show(d: Display, w: Window) needs { critters.x11.Sys } { let _ = critters.x11.Sys.map(d.x, w.id); let _ = critters.x11.Sys.raise(d.x, w.id) }
+pub fn Display.hide(d: Display, w: Window) needs { critters.x11.Sys } { let _ = critters.x11.Sys.unmap(d.x, w.id) }
+pub fn Display.raise(d: Display, w: Window) needs { critters.x11.Sys } { let _ = critters.x11.Sys.raise(d.x, w.id) }
+pub fn Display.place(d: Display, w: Window, x: i32, y: i32) needs { critters.x11.Sys } { let _ = critters.x11.Sys.move_window(d.x, w.id, x, y) }
+
+pub fn Display.resize(d: Display, w: Window, width: i32, height: i32) needs { critters.x11.Sys } { let _ = critters.x11.Sys.resize_window(d.x, w.id, width.to_u32(), height.to_u32()) }
+
+/// Asks the desktop to bring an ordinary window to the front.
+pub fn Display.focus(d: Display, w: Window) needs { critters.x11.Sys } {
+    let e: [u64; 24] = [0; 24]
+    e[0] = 33
+    e[4] = w.id
+    e[5] = critters.x11.Sys.intern_atom(d.x, c"_NET_ACTIVE_WINDOW", 0)
+    e[6] = 32
+    e[7] = 2
+    let _ = critters.x11.Sys.send_event(d.x, d.root, 0, 0x180000, mut e)
+    d.flush()
+}
+
+@derive(Copy, Eq) pub enum Cursor { Arrow, Hand }
+
+pub fn Display.set_cursor(d: Display, w: Window, cursor: Cursor) needs { critters.x11.Sys } {
+    let _ = critters.x11.Sys.define_cursor(d.x, w.id, critters.x11.Sys.create_font_cursor(d.x, match cursor { .Arrow => 68, .Hand => 60 }))
+}
+
+/// Points OpenGL at `w`. With `wait`, `present` keeps pace with the screen.
+pub fn Display.draw_to(d: Display, w: Window, wait: bool) needs { critters.gl.Egl } {
+    let _ = critters.gl.Egl.make_current(d.egl, w.surface, w.surface, d.context)
+    let _ = critters.gl.Egl.swap_interval(d.egl, if wait { 1 } else { 0 })
+}
+
+pub fn Display.present(d: Display, w: Window) needs { critters.gl.Egl } { let _ = critters.gl.Egl.swap(d.egl, w.surface) }
+pub fn Display.flush(d: Display) needs { critters.x11.Sys } { let _ = critters.x11.Sys.flush(d.x) }
+pub fn Display.descriptor(d: Display) -> i32 needs { critters.x11.Sys } { critters.x11.Sys.connection(d.x) }
+
+/// 1 on ordinary screens and 2 on high-density ones.
+pub fn Display.density(d: Display) -> i32 needs { critters.x11.Sys } {
+    let .Some(dpi) = critters.x11.Sys.get_default(d.x, c"Xft", c"dpi") else { return 1 }
+    if (std.num.parse_f64(dpi.to_str() ?? "") ?? 96.0) >= 144.0 { 2 } else { 1 }
+}
+
+/// Where the pointer is, as far as X11 knows. Under Wayland it only knows about X11 windows.
+pub fn Display.pointer(d: Display) -> Pointer needs { critters.x11.Sys } {
+    let a: [u64; 1] = [0]
+    let b: [u64; 1] = [0]
+    let x: [i32; 1] = [0]
+    let y: [i32; 1] = [0]
+    let wx: [i32; 1] = [0]
+    let wy: [i32; 1] = [0]
+    let mask: [u32; 1] = [0]
+    let _ = critters.x11.Sys.query_pointer(d.x, d.root, mut a, mut b, mut x, mut y, mut wx, mut wy, mut mask)
+    Pointer { x: x[0], y: y[0], down: mask[0] & 0x500 != 0 }
+}
+
+/// Takes Ctrl+Alt+C for the whole desktop, with any lock keys on.
+pub fn Display.grab_shortcut(d: Display) needs { critters.x11.Sys } {
+    let key = critters.x11.Sys.keysym_to_keycode(d.x, 'c').to_i32()
+    for locks in [0u32, 0x2, 0x10, 0x12] { let _ = critters.x11.Sys.grab_key(d.x, key, 0xc | locks, d.root, 0, 1, 1) }
+}
+
+/// A 32-bit list property on the root window, up to 256 values.
+priv fn Display.root_numbers(d: Display, name: std.ffi.CStr) -> Vec<i32> needs { critters.x11.Sys, std.Unsafe } {
+    let kind: [u64; 1] = [0]
+    let format: [i32; 1] = [0]
+    let n: [u64; 1] = [0]
+    let left: [u64; 1] = [0]
+    let data: [u64; 1] = [0]
+    let _ = critters.x11.Sys.get_property(d.x, d.root, critters.x11.Sys.intern_atom(d.x, name, 0), 0, 256, 0, 6, mut kind, mut format, mut n, mut left, mut data)
+    if data[0] == 0 { return [] }
+    let values = std.ffi.Ptr.from_raw<i64>(data[0])
+    let out: Vec<i32> = []
+    if format[0] == 32 { for i in 0..n[0] { out.push(values.read_at(i).to_i32()) } }
+    let _ = critters.x11.Sys.free(data[0])
+    out
+}
+
+pub fn Display.monitors(d: Display) -> Vec<Monitor> needs { critters.x11.Sys, std.Unsafe } {
+    let n: [i32; 1] = [0]
+    let bounds: Vec<Rect> = []
+    if critters.x11.Sys.get_monitors(d.x, d.root, 1, mut n) is .Some(list) {
+        for i in 0..std.num.max(n[0], 0).to_u64() {
+            let m = list.read_at(i)
+            bounds.push(Rect { x: m.x, y: m.y, width: m.width, height: m.height })
+        }
+        let _ = critters.x11.Sys.free(list.raw())
+    }
+    // GNOME says what is free on each monitor; others give one rectangle for the whole desktop.
+    let areas = d.root_numbers(c"_GTK_WORKAREAS_D0")
+    if areas.is_empty() { areas = d.root_numbers(c"_NET_WORKAREA") }
+    let out: Vec<Monitor> = []
+    for b in bounds {
+        let free = b
+        let i: u64 = 0
+        while i + 3 < areas.len() {
+            let part = overlap(b, Rect { x: areas[i], y: areas[i + 1], width: areas[i + 2], height: areas[i + 3] })
+            if part.width > b.width / 2 && part.height > b.height / 2 { free = part; break }
+            i += 4
+        }
+        out.push(Monitor { bounds: b, free })
+    }
+    out
+}
+
+/// The next waiting event this app cares about, without blocking.
+pub fn Display.next_event(d: Display) -> Option<Event> needs { critters.x11.Sys } {
+    while critters.x11.Sys.pending(d.x) > 0 {
+        let e: [u64; 24] = [0; 24]
+        let _ = critters.x11.Sys.next_event(d.x, mut e)
+        let (x, y) = (low(e[8]), high(e[8]))
+        let window = e[4]
+        let event: Option<Event> = match low(e[0]) {
+            2 => .Some(.Key { symbol: critters.x11.Sys.lookup_keysym(mut e, 0), on_root: window == d.root })
+            4 => .Some(.Press { button: high(e[10]).to_u32(), x, y })
+            5 => .Some(.Release { button: high(e[10]).to_u32(), x, y })
+            6 => .Some(.Motion { x, y })
+            8 => .Some(.Leave)
+            22 => .Some(.Resize { width: low(e[7]), height: high(e[7]) })
+            33 => if e[7] == d.close_atom { .Some(.Close) } else { .None }
+            _ => .None
+        }
+        if event.is_some() { return event }
+    }
+    .None
+}
+
+priv fn low(w: u64) -> i32 { (w & 0xffff_ffff).to_u32().to_i32() }
+priv fn high(w: u64) -> i32 { (w >> 32).to_u32().to_i32() }

@@ -1,0 +1,102 @@
+namespace critters.studio
+
+priv const FRONT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.35, z: 1.3 }
+
+/// Turns, zooms and pokes the character in the preview.
+priv fn handle_preview(mut s: Studio, a: critters.ui.Area, dt: f32) {
+    let m = s.mouse
+    let p = s.preview.last
+    let over = a.has(m.x, m.y) && !over_left_buttons(s, m.x, m.y)
+    if m.pressed && over {
+        s.preview.held = true
+        s.preview.travel = 0.0
+        s.preview.spin = 0.0
+        s.preview.last = (m.x, m.y)
+        return
+    }
+    if s.preview.held {
+        let dx = m.x - p.0
+        let dy = m.y - p.1
+        s.preview.last = (m.x, m.y)
+        s.preview.travel += dx.abs() + dy.abs()
+        s.preview.yaw -= dx * 0.011
+        if dt > 0.0 && dx != 0.0 { s.preview.spin = -dx * 0.011 * 40.0 } else { s.preview.spin *= (-12.0 * dt).exp() }
+        s.preview.elevation = std.f32.clamp(s.preview.elevation + dy * 0.008, -0.12, 1.45)
+        if m.released {
+            s.preview.held = false
+            if s.preview.travel < 5.0 {
+                s.preview.spin = 0.0
+                s.preview.action = .Stand
+                s.preview.critter.tap(FRONT)
+            }
+        }
+    } else {
+        s.preview.yaw += s.preview.spin * dt
+        s.preview.spin *= (-4.0 * dt).exp()
+        if over && m.wheel != 0.0 { s.preview.zoom = std.f32.clamp(s.preview.zoom * (1.0 + m.wheel * 0.08), 2.8, 5.5) }
+    }
+}
+
+priv fn draw_preview(mut s: Studio, a: critters.ui.Area, dt: f32) needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    handle_preview(mut s, a, dt)
+    let kind = s.settings.kind
+    let home = critters.species.home(kind)
+    let control = critters.critter.Control { target: .Some(FRONT) }
+    let heading: f32 = 0.45
+    let asleep = false
+    match s.preview.action {
+        .Walk => { control.speed = 1.5 }
+        .Run => { control.speed = 6.0 }
+        .Grab => { control.drag = true }
+        .Rest => { control.rest = .Sit }
+        .Sleep => {
+            // Yawn, routine, then the home pops up around it.
+            s.preview.bedtime += dt
+            let t = s.preview.bedtime - critters.follower.YAWN_SECONDS
+            if t < 0.0 {
+                control.act = .Some(critters.critter.Act { habit: .Yawn, progress: 1.0 + t / critters.follower.YAWN_SECONDS })
+            } else {
+                asleep = true
+                for step in critters.follower.routine(kind) {
+                    if t < step.seconds {
+                        let progress = t / step.seconds
+                        if step.habit == .Circle {
+                            heading += progress * progress * (3.0 - 2.0 * progress) * std.f32.TAU
+                            control.speed = 1.2
+                        } else { control.act = .Some(critters.critter.Act { habit: step.habit, progress }) }
+                        asleep = false
+                        break
+                    }
+                    t -= step.seconds
+                }
+                if asleep { control.rest = .Sleep }
+            }
+        }
+        .Stand | .Tap => {}
+    }
+    if s.preview.action is .Stand | .Rest && a.has(s.mouse.x, s.mouse.y) {
+        control.look_yaw = ((s.mouse.x - a.x) / a.width - 0.5) * 1.6 - 0.45 + s.preview.yaw
+        control.look_pitch = ((s.mouse.y - a.y) / a.height - 0.45) * 0.7
+    }
+    let housed = asleep && s.settings.home
+    if housed { control.lift = home.lift }
+    s.preview.pop = std.f32.clamp(s.preview.pop + (if housed { dt / 0.45 } else { -dt / 0.2 }), 0.0, 1.0)
+    let size = std.f32.min(a.width, a.height) - 60.0
+    let stage = std.mem.replace(mut s.preview.stage, critters.stage.Stage.new(1.0, 1.0))
+    let wanted = std.f32.max(s.preview.zoom, if s.preview.pop > 0.0 { 4.7 } else { 0.0 })
+    stage.view += (wanted - stage.view) * 0.25
+    stage.scale = size / stage.view
+    stage.yaw = s.preview.yaw
+    stage.elevation = s.preview.elevation
+    stage.center = 0.92
+    stage.heading = heading
+    stage.border = s.settings.border
+    stage.home = if s.preview.pop > 0.0 { .Some(critters.stage.HomeView { kind, x: 0.0, z: 0.0, scale: critters.stage.spring(s.preview.pop) }) } else { .None }
+    s.preview.critter.update(dt, control)
+    stage.tick(dt, mut s.preview.critter, math.Vec3.ZERO)
+    let px = (size * s.canvas.density).to_i32()
+    let x = (a.x + a.width * 0.5) * s.canvas.density - px.to_f32() * 0.5
+    let y = (s.canvas.height - a.y - a.height * 0.47) * s.canvas.density - px.to_f32() * 0.5
+    s.painter.draw(stage, .Some(s.preview.critter), critters.stage.Target { x: x.to_i32(), y: y.to_i32(), size: px })?
+    s.preview.stage = move stage
+}

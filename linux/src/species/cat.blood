@@ -1,0 +1,65 @@
+namespace critters.species
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn cat() -> Body {
+    let bones: Vec<math.Vec3> = [
+        v(0.0, 0.55, -0.1), v(0.0, 1.04, 0.2),
+        v(-0.23, 0.52, 0.24), v(0.23, 0.52, 0.24), v(-0.23, 0.52, -0.42), v(0.23, 0.52, -0.42),
+        v(-0.23, 0.09, 0.24), v(0.23, 0.09, 0.24), v(-0.23, 0.09, -0.42), v(0.23, 0.09, -0.42),
+        v(-0.36, 1.68, 0.32), v(0.36, 1.68, 0.32),
+        v(0.0, 0.68, -0.58), v(0.0, 0.75, -0.78), v(0.0, 0.82, -0.98), v(0.0, 0.89, -1.18), v(0.0, 0.96, -1.38),
+    ]
+    let parts: Vec<critters.shape.Part> = [
+        critters.shape.ball(v(0.0, 0.6, -0.12), v(0.37, 0.34, 0.54), 0.1),
+        critters.shape.ball(v(0.0, 0.72, 0.16), v(0.32, 0.34, 0.3), 0.16),
+        critters.shape.Part { bone: HEAD, area: .Head, ..critters.shape.ball(v(0.0, 1.38, 0.34), v(0.64, 0.54, 0.54), 0.06) },
+        critters.shape.Part { bone: HEAD, area: .Head, ..critters.shape.ball(v(0.0, 1.22, 0.74), v(0.24, 0.14, 0.15), 0.16) },
+    ]
+    for i in 0..2u64 {
+        let s = side(i)
+        parts.push(critters.shape.Part { bone: CAT_EAR + i, area: .Ear, ..critters.shape.capsule(v(s * 0.4, 1.64, 0.32), v(s * 0.5, 2.02, 0.3), 0.2, 0.06, 0.1) })
+    }
+    for i in 0..4u64 {
+        let x = side(i % 2) * 0.23
+        let z: f32 = if i < 2 { 0.24 } else { -0.42 }
+        parts.push(critters.shape.Part { bone: CAT_LEG + i, area: .Leg, ..critters.shape.capsule(v(x, 0.5, z), v(x, 0.14, z), 0.16, 0.125, 0.1) })
+        parts.push(critters.shape.Part { bone: CAT_PAW + i, area: .Leg, ..critters.shape.ball(v(x, 0.105, z + 0.06), v(0.15, 0.11, 0.18), 0.08) })
+    }
+    for i in 0..5u64 {
+        let n = i.to_f32()
+        let link = critters.shape.capsule(v(0.0, 0.68 + 0.07 * n, -0.58 - 0.2 * n), v(0.0, 0.75 + 0.07 * n, -0.78 - 0.2 * n), 0.1 + 0.006 * n, 0.106 + 0.006 * n, 0.05)
+        parts.push(critters.shape.Part { bone: CAT_TAIL + i, tail_from: n / 5.0, tail_to: (n + 1.0) / 5.0, soft: 0.04, ..link })
+    }
+    Body {
+        paint: .Cat
+        head_at: v(0.0, 1.38, 0.34)
+        head_size: v(0.64, 0.54, 0.54)
+        bones
+        parents: [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .Some(HEAD), .Some(HEAD), .Some(BODY), .Some(12), .Some(13), .Some(14), .Some(15)]
+        parts
+        rigid: []
+        beak: math.Vec3.ZERO
+        neck: NeckFit { at: v(0.0, 0.93, 0.24), radius: 0.35, tilt: 0.36, depth: 0.95 }
+        hat: HatFit { at: v(0.0, 1.9, 0.26), tilt: -0.1, scale: 1.0 }
+        eye: EyeFit { yaw: 0.49, pitch: 0.05, radius: 0.27 }
+    }
+}
+
+/// -1 for the left of a pair, 1 for the right.
+priv fn side(i: u64) -> f32 { if i == 0 { -1.0 } else { 1.0 } }
+
+priv fn cat_closet() -> Closet {
+    Closet {
+        patterns: ["Plain", "Tabby", "Tuxedo", "Calico", "Points", "Light belly"]
+        swatches: [Swatch { slot: .A, name: "Fur" }, Swatch { slot: .B, name: "Markings" }, Swatch { slot: .C, name: "Belly and muzzle" }, Swatch { slot: .Eye, name: "Eyes" }]
+        looks: [
+            Ready { name: "Marmalade", look: Look { pattern: 1, a: 0xffa94a, b: 0xe06a22, c: 0xfff1dc, eye: 0x8ccf5a, neck: .Bell, neck_color: 0x2f7fe0 } },
+            Ready { name: "Domino", look: Look { pattern: 2, a: 0x4a4660, b: 0x2b2838, c: 0xffffff, eye: 0xffd23e, neck: .Bow, neck_color: 0xef4056 } },
+            Ready { name: "Patches", look: Look { pattern: 3, a: 0xfff8ee, b: 0xf79a3e, c: 0xffffff, eye: 0x6cc7b0, hat: .Flower, hat_color: 0xff86a8 } },
+            Ready { name: "Mocha", look: Look { pattern: 4, a: 0xf6e6cf, b: 0x77503f, c: 0xffffff, eye: 0x58aef2, neck: .Bandana, neck_color: 0x3fae8f } },
+            Ready { name: "Smoke", look: Look { pattern: 1, a: 0xa9b4c6, b: 0x6c7890, c: 0xf3f6fb, eye: 0xffc93e, neck: .Bell, neck_color: 0xef4056 } },
+            Ready { name: "Snowball", look: Look { pattern: 0, a: 0xffffff, b: 0xd9dcec, c: 0xffffff, eye: 0x62b4f4, neck: .Scarf, neck_color: 0x8d64d8 } },
+        ]
+    }
+}

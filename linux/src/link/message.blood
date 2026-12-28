@@ -1,0 +1,75 @@
+/// How the app, the studio, the command line and the GNOME extension talk: one short line per
+/// message over a socket only this user can open.
+namespace critters.link
+
+@derive(Eq)
+pub enum Message {
+    /// The studio, asking to be kept up to date.
+    Hello
+    /// Where the pointer is on a desktop this wide.
+    Pointer { x: f32, y: f32, down: bool, width: f32 }
+    Toggle
+    OpenStudio
+    Quit
+    Choose { kind: critters.species.Kind }
+    /// The whole settings file on one line.
+    Settings { text: str }
+    /// Asks the extension for a `Pointer`.
+    AskPointer
+    State { visible: bool, kind: critters.species.Kind }
+    /// Tells the studio how many pixels make one of the desktop's units.
+    Density { pixels: f32 }
+    /// Tells the studio whether the app can see the pointer.
+    PointerFound { found: bool }
+    /// Brings the studio to the front.
+    Raise
+}
+
+pub fn Message.to_line(m: Message) -> str {
+    match m {
+        .Hello => "hello"
+        .Pointer { x, y, down, width } => "pointer $x $y ${flag(down)} $width"
+        .Toggle => "toggle"
+        .OpenStudio => "studio"
+        .Quit => "quit"
+        .Choose(kind) => "choose ${kind.name()}"
+        .Settings(text) => "settings $text"
+        .AskPointer => "?"
+        .State { visible, kind } => "state ${flag(visible)} ${kind.name()}"
+        .Density(pixels) => "density $pixels"
+        .PointerFound(found) => "found ${flag(found)}"
+        .Raise => "raise"
+    }
+}
+
+priv fn flag(on: bool) -> str { if on { "1" } else { "0" } }
+
+/// Reads one line; anything unknown or malformed is nothing.
+pub fn Message.parse(line: str) -> Option<Message> {
+    let at = line.find(" ") ?? line.len()
+    let word: view str = line[0..at]
+    let rest: str = line[std.num.min(at + 1, line.len())..].clone()
+    let words = rest.split(" ")
+    match word {
+        "hello" => .Some(.Hello)
+        "pointer" => {
+            let n: Vec<f32> = [(std.num.parse_f64(w) ?? -1.0).to_f32() for w in words]
+            if n.len() != 4 || n[3] <= 0.0 { return .None }
+            .Some(.Pointer { x: n[0], y: n[1], down: n[2] == 1.0, width: n[3] })
+        }
+        "toggle" => .Some(.Toggle)
+        "studio" => .Some(.OpenStudio)
+        "quit" => .Some(.Quit)
+        "choose" => match critters.species.Kind.from_name(rest) { .Some(kind) => .Some(.Choose(kind)), .None => .None }
+        "settings" => .Some(.Settings(rest))
+        "?" => .Some(.AskPointer)
+        "state" => {
+            if words.len() != 2 { return .None }
+            match critters.species.Kind.from_name(words[1]) { .Some(kind) => .Some(.State { visible: words[0] == "1", kind }), .None => .None }
+        }
+        "density" => .Some(.Density((std.num.parse_f64(rest) ?? 1.0).to_f32()))
+        "found" => .Some(.PointerFound(rest == "1"))
+        "raise" => .Some(.Raise)
+        _ => .None
+    }
+}

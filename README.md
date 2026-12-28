@@ -27,7 +27,26 @@ The app isn't signed yet, so Windows may say "Windows protected your PC". Click 
 
 The app reads your pointer position and whether a mouse button is down, so the character can react. It doesn't read the keyboard, apart from its own shortcut, and has no accounts, analytics or network features.
 
-## Building
+## Linux
+
+This fork adds a Linux version, rewritten in [Blood](https://blood-lang.org), in [`linux/`](linux). It has the same characters, studio and habits, except that it can't restyle the pointer.
+
+It runs on GNOME with Wayland, and on any desktop in an X11 session. Wayland hides the pointer from apps, so on GNOME a small extension tells it where the pointer is. Other Wayland desktops aren't supported yet.
+
+You need Blood 0.0.25, Clang 16 or newer, and the development files for X11, Xfixes, Xrandr, EGL and OpenGL ES:
+
+    # Fedora
+    sudo dnf install clang libX11-devel libXfixes-devel libXrandr-devel libglvnd-devel
+    # Debian and Ubuntu
+    sudo apt install clang libx11-dev libxfixes-dev libxrandr-dev libegl-dev libgles-dev
+
+Then build and install it for your user:
+
+    linux/install.sh
+
+On GNOME, log out and back in once. Open Cursor Critters from your apps, or use the paw in the top bar. `linux/install.sh --uninstall` removes it.
+
+## Building for Windows
 
 You need [Node.js](https://nodejs.org) 22 or newer.
 

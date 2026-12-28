@@ -1,0 +1,12 @@
+/// The few socket calls the link needs on raw descriptors.
+namespace critters.posix
+
+@repr(C) @derive(Copy) pub struct PollFd { pub fd: i32, pub events: i16 = 1, pub ready: i16 = 0 }
+
+pub extern service Sys {
+    fn poll(@ptr mut fds: [PollFd], n: u64, timeout_ms: i32) -> i32 = "poll";
+    fn accept(fd: i32, address: u64, length: u64, flags: i32) -> i32 = "accept4";
+    fn read(fd: i32, mut into: [u8]) -> i64 = "read";
+    fn send(fd: i32, bytes: [u8], flags: i32) -> i64 = "send";
+    fn close(fd: i32) -> i32 = "close";
+}

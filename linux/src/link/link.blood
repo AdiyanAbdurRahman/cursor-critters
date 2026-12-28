@@ -1,0 +1,115 @@
+namespace critters.link
+
+/// Who is at the other end: the GNOME extension or the studio.
+@derive(Copy, Eq) pub enum Role { Shell, Studio }
+
+/// One end of a connection.
+pub struct Peer {
+    pub role: Option<Role>
+    priv fd: i32
+    priv inbox: std.bytes.Bytes
+    priv gone: bool
+}
+
+/// Longer lines than this come from nobody we know.
+priv const LONGEST_LINE: u64 = 65536
+
+priv fn Peer.of(fd: i32) -> Peer { Peer { role: .None, fd, inbox: std.bytes.Bytes.new(), gone: false } }
+
+pub fn Peer.is_gone(p: Peer) -> bool { p.gone }
+
+pub fn Peer.send(mut p: Peer, m: Message) needs { critters.posix.Sys } {
+    let line = "${m.to_line()}\n"
+    // Never wait for a stuck reader, and never die of a closed one.
+    if critters.posix.Sys.send(p.fd, line, 0x4040) != line.len().to_i64() { p.gone = true }
+}
+
+priv fn Peer.receive(mut p: Peer, mut out: Vec<Message>) needs { critters.posix.Sys } {
+    let chunk: Vec<u8> = Vec.filled(4096, 0)
+    let n = critters.posix.Sys.read(p.fd, mut chunk)
+    if n <= 0 { p.gone = true; return }
+    p.inbox.push_bytes(chunk[0..n.to_u64()])
+    let used: u64 = 0
+    while true {
+        let end = p.inbox.view_of().find_byte(used, p.inbox.len(), '\n')
+        if end == p.inbox.len() { break }
+        if Message.parse(p.inbox.to_str_range(used, end) ?? "") is .Some(m) { out.push(m) }
+        used = end + 1
+    }
+    p.inbox.consume(used)
+    if p.inbox.len() > LONGEST_LINE { p.gone = true }
+}
+
+/// Where the app listens, and where the GNOME extension does.
+@derive(Eq) pub struct Sockets { pub app: str, pub shell: str }
+
+pub fn sockets() -> Option<Sockets> needs { std.sys.Env } {
+    let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return .None }
+    .Some(Sockets { app: "$dir/cursor-critters.sock", shell: "$dir/cursor-critters-shell.sock" })
+}
+
+/// Calls whoever listens at `path`, if anyone does.
+pub fn connect(path: str) -> Option<Peer> needs { std.os.Libc } {
+    let fd = std.os.unix_connect(path) ?? return .None
+    .Some(Peer.of(std.os.into_raw(move fd)))
+}
+
+pub fn Peer.close(move p: Peer) needs { critters.posix.Sys } { let _ = critters.posix.Sys.close(p.fd) }
+
+/// Waits up to `timeout_ms` for messages, or for `other` (such as the display) to have something.
+pub fn Peer.wait(mut p: Peer, other: i32, timeout_ms: i32) -> Vec<Message> needs { critters.posix.Sys } {
+    let fds: [critters.posix.PollFd; 2] = [critters.posix.PollFd { fd: if p.gone { -1 } else { p.fd } }, critters.posix.PollFd { fd: other }]
+    let _ = critters.posix.Sys.poll(mut fds, 2, timeout_ms)
+    let out: Vec<Message> = []
+    if fds[0].ready != 0 { p.receive(mut out) }
+    out
+}
+
+/// The app's end.
+pub struct Server {
+    pub peers: Vec<Peer>
+    priv listener: i32
+}
+
+/// Starts listening. The caller has checked that nobody else is.
+pub fn listen(path: str) -> Server needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let _ = std.sys.Fs.remove(path) ?? ()
+    Server { peers: [], listener: std.os.into_raw(std.os.unix_listen_with_mode(path, 8, 0o600)?) }
+}
+
+/// Waits like `Peer.wait`, taking new callers and dropping lost ones. A negative timeout waits for good.
+pub fn Server.wait(mut s: Server, other: i32, timeout_ms: i32) -> Vec<Message> needs { critters.posix.Sys } {
+    let fds: Vec<critters.posix.PollFd> = [critters.posix.PollFd { fd: s.listener }, critters.posix.PollFd { fd: other }]
+    for p in s.peers { fds.push(critters.posix.PollFd { fd: p.fd }) }
+    let count = fds.len()
+    let _ = critters.posix.Sys.poll(mut fds, count, timeout_ms)
+    let out: Vec<Message> = []
+    for i in 0..s.peers.len() {
+        if fds[i + 2].ready == 0 { continue }
+        let from = out.len()
+        s.peers[i].receive(mut out)
+        for k in from..out.len() { if out[k] is .Hello { s.peers[i].role = .Some(.Studio) } }
+    }
+    for p in s.peers { if p.gone { let _ = critters.posix.Sys.close(p.fd) } }
+    s.peers.retain({ p => !p.gone })
+    if fds[0].ready != 0 {
+        let fd = critters.posix.Sys.accept(s.listener, 0, 0, 0x80000)
+        if fd >= 0 { s.peers.push(Peer.of(fd)) }
+    }
+    out
+}
+
+/// Keeps a connection the app made itself beside the ones it was given.
+pub fn Server.adopt(mut s: Server, move p: Peer, role: Role) {
+    p.role = .Some(role)
+    s.peers.push(p)
+}
+
+pub fn Server.has(s: Server, role: Role) -> bool {
+    for p in s.peers { if p.role == .Some(role) { return true } }
+    false
+}
+
+pub fn Server.tell(mut s: Server, role: Role, m: Message) needs { critters.posix.Sys } {
+    for p in mut s.peers { if p.role == .Some(role) { p.send(m) } }
+}

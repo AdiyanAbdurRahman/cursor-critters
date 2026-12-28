@@ -1,0 +1,97 @@
+/// Xlib, XFixes and XRandR, as declared in their C headers (LP64).
+namespace critters.x11
+
+@repr(transparent) @derive(Copy, Eq) pub struct Display { priv raw: u64 }
+
+/// `XVisualInfo`; the first field is the `Visual *` other calls want back.
+@repr(C) @derive(Copy)
+pub struct VisualInfo {
+    pub visual: u64 = 0
+    pub id: u64 = 0
+    pub screen: i32 = 0
+    pub depth: i32 = 0
+    pub class: i32 = 0
+    pub red: u64 = 0
+    pub green: u64 = 0
+    pub blue: u64 = 0
+    pub colormap_size: i32 = 0
+    pub bits_per_rgb: i32 = 0
+}
+
+/// `XSetWindowAttributes`.
+@repr(C) @derive(Copy)
+pub struct WindowAttributes {
+    pub background_pixmap: u64 = 0
+    pub background_pixel: u64 = 0
+    pub border_pixmap: u64 = 0
+    pub border_pixel: u64 = 0
+    pub bit_gravity: i32 = 0
+    pub win_gravity: i32 = 0
+    pub backing_store: i32 = 0
+    pub backing_planes: u64 = 0
+    pub backing_pixel: u64 = 0
+    pub save_under: i32 = 0
+    pub event_mask: i64 = 0
+    pub do_not_propagate: i64 = 0
+    pub override_redirect: i32 = 0
+    pub colormap: u64 = 0
+    pub cursor: u64 = 0
+}
+
+/// `XRRMonitorInfo`.
+@repr(C) @derive(Copy)
+pub struct MonitorInfo {
+    pub name: u64
+    pub primary: i32
+    pub automatic: i32
+    pub outputs: i32
+    pub x: i32
+    pub y: i32
+    pub width: i32
+    pub height: i32
+    pub width_mm: i32
+    pub height_mm: i32
+    pub output_list: u64
+}
+
+/// Xlib's own handler ends the program.
+@c_fn("critters_ignore_x_error")
+priv fn ignore_x_error(_display: u64, _event: u64) -> i32 { 0 }
+
+pub extern service Sys {
+    @c_symbol("critters_ignore_x_error") fn ignore_error() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    fn open(name: Option<std.ffi.CStr>) -> Option<Display> = "XOpenDisplay";
+    fn connection(d: Display) -> i32 = "XConnectionNumber";
+    fn screen(d: Display) -> i32 = "XDefaultScreen";
+    fn root(d: Display) -> u64 = "XDefaultRootWindow";
+    fn match_visual(d: Display, screen: i32, depth: i32, class: i32, mut out: VisualInfo) -> i32 = "XMatchVisualInfo";
+    fn create_colormap(d: Display, w: u64, visual: u64, alloc: i32) -> u64 = "XCreateColormap";
+    fn create_window(d: Display, parent: u64, x: i32, y: i32, w: u32, h: u32, border: u32, depth: i32, class: u32, visual: u64, mask: u64, attributes: WindowAttributes) -> u64 = "XCreateWindow";
+    fn destroy_window(d: Display, w: u64) -> i32 = "XDestroyWindow";
+    fn map(d: Display, w: u64) -> i32 = "XMapWindow";
+    fn unmap(d: Display, w: u64) -> i32 = "XUnmapWindow";
+    fn raise(d: Display, w: u64) -> i32 = "XRaiseWindow";
+    fn move_window(d: Display, w: u64, x: i32, y: i32) -> i32 = "XMoveWindow";
+    fn resize_window(d: Display, w: u64, width: u32, height: u32) -> i32 = "XResizeWindow";
+    fn send_event(d: Display, w: u64, propagate: i32, mask: i64, @ptr mut event: [u64]) -> i32 = "XSendEvent";
+    fn flush(d: Display) -> i32 = "XFlush";
+    fn pending(d: Display) -> i32 = "XPending";
+    fn next_event(d: Display, @ptr mut event: [u64]) -> i32 = "XNextEvent";
+    fn query_pointer(d: Display, w: u64, @ptr mut root: [u64], @ptr mut child: [u64], @ptr mut root_x: [i32], @ptr mut root_y: [i32], @ptr mut x: [i32], @ptr mut y: [i32], @ptr mut mask: [u32]) -> i32 = "XQueryPointer";
+    fn intern_atom(d: Display, name: std.ffi.CStr, only_existing: i32) -> u64 = "XInternAtom";
+    fn change_property(d: Display, w: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u64], n: i32) -> i32 = "XChangeProperty";
+    fn change_text(d: Display, w: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u8], n: i32) -> i32 = "XChangeProperty";
+    fn get_property(d: Display, w: u64, property: u64, offset: i64, length: i64, delete: i32, kind: u64, @ptr mut found_kind: [u64], @ptr mut format: [i32], @ptr mut n: [u64], @ptr mut left: [u64], @ptr mut data: [u64]) -> i32 = "XGetWindowProperty";
+    fn free(p: u64) -> i32 = "XFree";
+    fn get_default(d: Display, program: std.ffi.CStr, option: std.ffi.CStr) -> Option<std.ffi.CStr> = "XGetDefault";
+    fn keysym_to_keycode(d: Display, keysym: u64) -> u8 = "XKeysymToKeycode";
+    fn lookup_keysym(@ptr mut event: [u64], index: i32) -> u64 = "XLookupKeysym";
+    fn grab_key(d: Display, keycode: i32, modifiers: u32, w: u64, owner_events: i32, pointer_mode: i32, keyboard_mode: i32) -> i32 = "XGrabKey";
+    fn set_error_handler(handler: std.ffi.CFn<fn(u64, u64) -> i32>) -> u64 = "XSetErrorHandler";
+    fn create_font_cursor(d: Display, shape: u32) -> u64 = "XCreateFontCursor";
+    fn define_cursor(d: Display, w: u64, cursor: u64) -> i32 = "XDefineCursor";
+    fn create_region(d: Display, rects: u64, n: i32) -> u64 = "XFixesCreateRegion";
+    fn set_shape(d: Display, w: u64, kind: i32, x: i32, y: i32, shape: u64) = "XFixesSetWindowShapeRegion";
+    fn destroy_region(d: Display, shape: u64) = "XFixesDestroyRegion";
+    fn get_monitors(d: Display, w: u64, active: i32, @ptr mut n: [i32]) -> Option<std.ffi.Ptr<MonitorInfo>> = "XRRGetMonitors";
+}

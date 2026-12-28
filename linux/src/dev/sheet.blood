@@ -1,0 +1,82 @@
+/// Draws characters into one picture, to compare the art without a desktop:
+/// `blood run critters.dev.sheet.main -- sheet.ppm looks|poses|homes`
+namespace critters.dev.sheet
+
+priv const CELL: i32 = 300
+
+priv struct Shot { kind: critters.species.Kind, look: critters.species.Look, control: critters.critter.Control, tap: bool = false, home: bool = false, heading: f32 = 0.45 }
+
+priv fn shots(set: str) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    let calm = critters.critter.Control {}
+    let front: Option<math.Vec3> = .Some(critters.shape.v(0.0, 0.35, 1.3))
+    for kind in critters.species.KINDS {
+        let looks = critters.species.closet(kind).looks
+        let first = looks[0].look
+        if set == "looks" {
+            for r in looks { out.push(Shot { kind, look: r.look, control: calm }) }
+        } else if set == "homes" {
+            out.push(Shot { kind, look: first, control: critters.critter.Control { rest: .Sleep, lift: critters.species.home(kind).lift }, home: true, heading: 0.3 })
+        } else {
+            for control in [critters.critter.Control { speed: 1.5 }, critters.critter.Control { speed: 6.0 }, critters.critter.Control { rest: .Sit }, critters.critter.Control { rest: .Sleep }, critters.critter.Control { drag: true, target: front }] { out.push(Shot { kind, look: first, control }) }
+            out.push(Shot { kind, look: critters.species.Look { hat: .Beanie, glasses: .Round, ..first }, control: calm, tap: true })
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl } {
+        try { draw()?; 0 } catch {
+            critters.display.Error { reason } => { std.sys.Stdio.eprintln(reason); 1 }
+            critters.gl.ShaderError { log } => { std.sys.Stdio.eprintln(log); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("could not write $path"); 1 }
+        }
+    }
+}
+
+priv fn draw() needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { critters.display.Error, critters.gl.ShaderError, std.sys.IoError } {
+    let args = std.os.args()
+    let path = args.get_cloned(0) ?? "sheet.ppm"
+    let list = shots(args.get_cloned(1) ?? "looks")
+    let across: i32 = if list.len() == 3 { 3 } else { 6 }
+    let width = CELL * across
+    let height = (list.len().to_i32() + across - 1) / across * CELL
+    let d = critters.display.open()?
+    d.draw_to(d.new_overlay(16, 16), false)
+    let color = critters.gl.new_texture()
+    critters.gl.Gl.bind_texture(critters.gl.TEXTURE_2D, color)
+    critters.gl.Gl.tex_image(critters.gl.TEXTURE_2D, 0, critters.gl.RGBA8.to_i32(), width, height, 0, critters.gl.RGBA, critters.gl.UNSIGNED_BYTE, .None)
+    let framebuffer = critters.gl.new_framebuffer()
+    critters.gl.Gl.bind_framebuffer(critters.gl.FRAMEBUFFER, framebuffer)
+    critters.gl.Gl.framebuffer_texture(critters.gl.FRAMEBUFFER, critters.gl.COLOR_ATTACHMENT, critters.gl.TEXTURE_2D, color, 0)
+    critters.gl.Gl.clear_color(0.49, 0.58, 0.72, 1.0)
+    critters.gl.Gl.clear(critters.gl.COLOR_BIT)
+    let painter = critters.stage.Painter.new()?
+    for i in 0..list.len() {
+        let shot = list[i]
+        let c = critters.critter.Critter.new(shot.kind, shot.look, 3)
+        let s = critters.stage.Stage.new(if shot.home { 4.8 } else { 3.6 }, 81.0)
+        s.heading = shot.heading
+        if shot.home { s.home = .Some(critters.stage.HomeView { kind: shot.kind, x: 0.0, z: 0.0, scale: 1.0 }) }
+        let start = std.perf.now_ns()
+        if shot.tap { c.tap(critters.shape.v(0.0, 0.35, 1.3)) }
+        for _ in 0..(if shot.tap { 11u64 } else { 130 }) {
+            c.update(0.0167, shot.control)
+            s.tick(0.0167, mut c, math.Vec3.ZERO)
+        }
+        let n = i.to_i32()
+        painter.draw(s, .Some(c), critters.stage.Target { framebuffer, x: n % across * CELL, y: height - (n / across + 1) * CELL, size: CELL })?
+        std.sys.Stdio.eprintln("${shot.kind.name()} ${(std.perf.now_ns() - start) / 1000000} ms")
+    }
+    let pixels: Vec<u8> = Vec.filled((width * height * 4).to_u64(), 0)
+    critters.gl.Gl.bind_framebuffer(critters.gl.FRAMEBUFFER, framebuffer)
+    critters.gl.Gl.read_pixels(0, 0, width, height, critters.gl.RGBA, critters.gl.UNSIGNED_BYTE, mut pixels)
+    let out = std.bytes.Bytes.new()
+    out.push_str("P6 $width $height 255\n")
+    for row in 0..height.to_u64() {
+        let start = (height.to_u64() - 1 - row) * width.to_u64() * 4
+        for col in 0..width.to_u64() { out.push_bytes(pixels[start + col * 4..start + col * 4 + 3]) }
+    }
+    std.sys.Fs.write(path, out.into_vec())?
+}

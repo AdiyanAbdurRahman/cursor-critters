@@ -1,0 +1,13 @@
+/// Cursor Critters for Linux: a cartoon critter that follows the pointer, and the studio to dress it.
+Package {
+    name: "critters"
+    version: "1.1.0"
+    toolchain: "0.0.25"
+    src: "src"
+    entry: "critters.main"
+    deps: [Dep { name: "math", source: .Blood, caps: [] }]
+    ffi: Ffi {
+        symbols: ["X*", "egl*", "gl*", "critters_ignore_x_error", "poll", "accept4", "read", "send", "close"]
+        linux: Link { libs: ["X11", "Xfixes", "Xrandr", "EGL", "GLESv2"] }
+    }
+}

@@ -1,0 +1,128 @@
+namespace critters.studio
+
+/// Whether the pointer is over `a`; also asks for the hand cursor.
+priv fn is_over(mut s: Studio, a: critters.ui.Area) -> bool {
+    // The color picker covers what is under it.
+    if s.picker is .Some(p) && picker_area(p).has(s.mouse.x, s.mouse.y) { return false }
+    let yes = a.has(s.mouse.x, s.mouse.y)
+    if yes { s.hot = true }
+    yes
+}
+
+/// A full click: down and up inside `a`.
+priv fn was_clicked(mut s: Studio, a: critters.ui.Area) -> bool {
+    is_over(mut s, a) && s.mouse.released && a.has(s.mouse.from_x, s.mouse.from_y)
+}
+
+/// A row of choices that wraps. Returns the picked index and the height it took.
+priv fn draw_chips(mut s: Studio, x: f32, y: f32, width: f32, names: [str], chosen: u64) -> (Option<u64>, f32) needs { critters.gl.Gl } {
+    let left = x
+    let top = y
+    let picked: Option<u64> = .None
+    for i in 0..names.len() {
+        let w = s.canvas.text_width(.Chip, names[i]) + 24.0
+        if left + w > x + width {
+            left = x
+            top += 40.0
+        }
+        let a = critters.ui.area(left, top, w, 34.0)
+        if was_clicked(mut s, a) { picked = .Some(i) }
+        let over = is_over(mut s, a)
+        s.canvas.fill(a, 9.0, if i == chosen { INK } else if over { SHEET_HOVER } else { SHEET })
+        s.canvas.text(.Chip, left + 12.0, top + 22.0, if i == chosen { PAPER } else { INK }, names[i])
+        left += w + 6.0
+    }
+    (picked, top - y + 34.0)
+}
+
+/// A row of color dots, ending in one that opens the picker.
+priv fn draw_dots(mut s: Studio, x: f32, y: f32, slot: critters.species.Slot, palette: [u32]) needs { critters.gl.Gl } {
+    let look = s.settings.look()
+    let now = look.color(slot)
+    let left = x
+    let listed = false
+    for color in palette {
+        let a = critters.ui.area(left, y, 22.0, 22.0)
+        if was_clicked(mut s, a) { set_look(mut s, look.with_color(slot, color)) }
+        s.canvas.fill(a, 11.0, color)
+        s.canvas.ring(a, 11.0, INK, 0.25, 1.5)
+        if color == now {
+            listed = true
+            s.canvas.ring(a.grow(4.5), 15.5, INK, 1.0, 2.5)
+        }
+        left += 26.0
+    }
+    let any = critters.ui.area(left, y, 22.0, 22.0)
+    s.canvas.shape(any, 11.0, 0, 1.0, 0.0, .Rainbow)
+    if !listed { s.canvas.ring(any.grow(4.5), 15.5, INK, 1.0, 2.5) }
+    if was_clicked(mut s, any) {
+        let (hue, saturation, value) = critters.ui.hsv_of(now)
+        s.picker = .Some(Picker { slot, hue, saturation, value, x: left - 190.0, y: y + 30.0 })
+        // This click must not also count as one outside the picker.
+        s.mouse.released = false
+    }
+}
+
+/// A labeled slider; returns its new value.
+priv fn draw_slider(mut s: Studio, x: f32, y: f32, width: f32, value: f32, low: f32, high: f32, step: f32) -> f32 needs { critters.gl.Gl } {
+    let a = critters.ui.area(x, y, width, 18.0)
+    let new = value
+    let _ = is_over(mut s, a)
+    if s.mouse.down && a.has(s.mouse.from_x, s.mouse.from_y) && s.picker.is_none() {
+        let t = std.f32.clamp((s.mouse.x - x - 8.0) / (width - 16.0), 0.0, 1.0)
+        new = std.f32.clamp(std.f32.round((low + t * (high - low)) / step) * step, low, high)
+    }
+    let knob = x + 8.0 + (new - low) / (high - low) * (width - 16.0)
+    s.canvas.fill(critters.ui.area(x, y + 5.0, width, 8.0), 4.0, 0xefefef)
+    s.canvas.ring(critters.ui.area(x, y + 5.0, width, 8.0), 4.0, INK, 0.25, 1.0)
+    s.canvas.fill(critters.ui.area(x, y + 5.0, knob - x, 8.0), 4.0, TOMATO)
+    s.canvas.fill(critters.ui.area(knob - 8.0, y + 1.0, 16.0, 16.0), 8.0, TOMATO)
+    new
+}
+
+/// A switch; returns whether it is on after this frame.
+priv fn draw_switch(mut s: Studio, x: f32, y: f32, on: bool) -> bool needs { critters.gl.Gl } {
+    let a = critters.ui.area(x, y, 42.0, 24.0)
+    let now = if was_clicked(mut s, a) { !on } else { on }
+    s.canvas.fill(a, 12.0, if now { 0x23856f } else { 0xaeb9c4 })
+    s.canvas.fill(critters.ui.area(if now { x + 21.0 } else { x + 3.0 }, y + 3.0, 18.0, 18.0), 9.0, PAPER)
+    now
+}
+
+priv fn picker_area(p: Picker) -> critters.ui.Area { critters.ui.area(p.x, p.y, 212.0, 176.0) }
+
+priv fn draw_picker(mut s: Studio) needs { critters.gl.Gl } {
+    let .Some(p) = s.picker else { return }
+    // Keep it inside the window.
+    p.x = std.f32.clamp(p.x, 8.0, s.canvas.width - 220.0)
+    p.y = std.f32.clamp(p.y, 8.0, s.canvas.height - 184.0)
+    let box = picker_area(p)
+    let m = s.mouse
+    if m.pressed && !box.has(m.x, m.y) {
+        s.picker = .None
+        return
+    }
+    let shades = critters.ui.area(p.x + 12.0, p.y + 12.0, 188.0, 120.0)
+    let hues = critters.ui.area(p.x + 12.0, p.y + 144.0, 188.0, 20.0)
+    let look = s.settings.look()
+    if m.down && shades.has(m.from_x, m.from_y) {
+        p.saturation = std.f32.clamp((m.x - shades.x) / shades.width, 0.0, 1.0)
+        p.value = 1.0 - std.f32.clamp((m.y - shades.y) / shades.height, 0.0, 1.0)
+        set_look(mut s, look.with_color(p.slot, critters.ui.rgb_of(p.hue, p.saturation, p.value)))
+    } else if m.down && hues.has(m.from_x, m.from_y) {
+        p.hue = std.f32.clamp((m.x - hues.x) / hues.width, 0.0, 0.999)
+        set_look(mut s, look.with_color(p.slot, critters.ui.rgb_of(p.hue, p.saturation, p.value)))
+    }
+    s.picker = .Some(p)
+    s.canvas.shape(box.grow(5.0), 17.0, INK, 0.12, 0.0, .Flat)
+    s.canvas.fill(box, 12.0, PAPER)
+    s.canvas.ring(box, 12.0, INK, 1.0, 2.0)
+    s.canvas.shape(shades, 6.0, 0, 1.0, 0.0, .Shades(p.hue))
+    s.canvas.shape(hues, 6.0, 0, 1.0, 0.0, .Hues)
+    let at = critters.ui.area(shades.x + p.saturation * shades.width - 8.0, shades.y + (1.0 - p.value) * shades.height - 8.0, 16.0, 16.0)
+    let bar = critters.ui.area(hues.x + p.hue * hues.width - 5.0, hues.y - 3.0, 10.0, 26.0)
+    s.canvas.ring(at.grow(1.0), 9.0, INK, 1.0, 2.0)
+    s.canvas.ring(at, 8.0, PAPER, 1.0, 2.5)
+    s.canvas.ring(bar.grow(1.0), 6.0, INK, 1.0, 2.0)
+    s.canvas.ring(bar, 5.0, PAPER, 1.0, 2.5)
+}

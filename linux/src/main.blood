@@ -1,0 +1,68 @@
+/// `cursor-critters`: starts the app, or tells the running one what to do.
+namespace critters
+
+priv const USAGE: str = """
+Cursor Critters: a cartoon cat, duck or chicken that follows your pointer.
+
+  cursor-critters            start it, or open the studio if it is running
+  cursor-critters --hidden   start it without opening the studio
+  cursor-critters studio     open the studio
+  cursor-critters toggle     show or hide the character
+  cursor-critters quit       close it
+"""
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let word = std.sys.Env.arg(0) ?? ""
+    let ask: Option<critters.link.Message> = match word {
+        "" | "studio" => .Some(.OpenStudio)
+        "toggle" => .Some(.Toggle)
+        "quit" => .Some(.Quit)
+        "--hidden" | "window" => .None
+        "--version" => { std.sys.Stdio.write_out("cursor-critters 1.1.0 for Linux\n") ?? (); return 0 }
+        "--help" | "-h" => { std.sys.Stdio.write_out(USAGE) ?? (); return 0 }
+        _ => { std.sys.Stdio.eprintln(USAGE); return 2 }
+    }
+    let .Some(sockets) = critters.link.sockets() else { return complain("XDG_RUNTIME_DIR is not set, so this is not a desktop session") }
+    provide { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.Unsafe } {
+        if critters.link.connect(sockets.app) is .Some(app) {
+            if word == "window" { return show_studio(move app) }
+            if ask is .Some(m) { app.send(m) }
+            return 0
+        }
+        if word == "window" || word == "toggle" || word == "quit" { return complain("it is not running") }
+        run(sockets, word != "--hidden")
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("cursor-critters: $why")
+    1
+}
+
+/// The studio's process, started by the app.
+priv fn show_studio(move app: critters.link.Peer) -> u8 needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.sys.Stdio, std.sys.Env } {
+    try {
+        let studio = critters.studio.open(move app, (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME"))?
+        studio.run()?
+        0
+    } catch {
+        critters.display.Error { reason } => complain(reason)
+        critters.gl.ShaderError { log } => complain("this graphics driver refused a shader: $log")
+    }
+}
+
+priv fn run(sockets: critters.link.Sockets, open_studio: bool) -> u8
+needs { critters.x11.Sys, critters.gl.Egl, critters.gl.Gl, critters.posix.Sys, std.os.Libc, std.Unsafe, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let wayland = std.sys.Env.var("WAYLAND_DISPLAY").is_some()
+    let program = std.sys.Process.self_path() ?? "cursor-critters"
+    try {
+        let app = critters.desktop.start(sockets, program, critters.settings.load() ?? critters.settings.Settings.new(), wayland)?
+        app.run(open_studio)?
+        let _ = std.sys.Fs.remove(sockets.app) ?? ()
+        0
+    } catch {
+        critters.display.Error { reason } => complain(reason)
+        critters.gl.ShaderError { log } => complain("this graphics driver refused a shader: $log")
+        std.os.Errno { code } => complain("could not listen on ${sockets.app} (error $code)")
+    }
+}

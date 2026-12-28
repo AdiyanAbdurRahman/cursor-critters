@@ -1,0 +1,229 @@
+namespace critters.critter
+
+/// What a piece hangs from.
+@derive(Copy) pub enum Mount { Skinned, Bone(u64), Jaw, Collar, Hat }
+@derive(Copy, Eq) pub enum Outline { None, Thin, Thick }
+
+/// One mesh with its paint. Pieces with the same `key` share a mesh.
+pub struct Piece {
+    pub key: str
+    pub mount: Mount
+    pub paint: critters.species.Paint = .Plain
+    pub a: u32
+    pub b: u32 = 0xffffff
+    pub c: u32 = 0xffffff
+    pub eye: u32 = 0xffffff
+    pub pattern: f32 = 1.0
+    pub outline: Outline = .Thin
+    priv shape: Shape
+}
+
+priv enum Shape { Parts { parts: Vec<critters.shape.Part>, cell: f32, bones: u64 }, Whiskers }
+
+pub fn Piece.mesh(p: Piece) -> critters.shape.Mesh {
+    match p.shape {
+        .Parts { parts, cell, bones } => critters.shape.mesh(parts, cell, bones)
+        .Whiskers => whiskers()
+    }
+}
+
+/// Mixes two 0xRRGGBB colors.
+pub fn mix_color(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let from = ((a >> shift) & 255).to_f32()
+        let to = ((b >> shift) & 255).to_f32()
+        out = out | std.f32.round(mix(from, to, t)).to_u32() << shift
+    }
+    out
+}
+
+priv fn whiskers() -> critters.shape.Mesh {
+    let out = critters.shape.Mesh { vertices: [], indices: [] }
+    for s in [-1.0f32, 1.0] {
+        for j in [0.0f32, 1.0] {
+            out.append(critters.shape.thread(v(s * 0.5, 1.25 - j * 0.07, 0.6), v(s * 0.68, 1.27 - j * 0.1, 0.66), v(s * 0.8, 1.24 - j * 0.15, 0.62), 0.015))
+        }
+    }
+    out
+}
+
+priv fn hat_frame(kind: critters.species.Kind, body: critters.species.Body, look: critters.species.Look) -> math.Mat4 {
+    let cat = kind == .Cat
+    let fit = body.hat
+    let at = fit.at
+    let turn = math.Quat.from_rotation_x(fit.tilt)
+    if look.hat is .Flower | .Ribbon {
+        at = v(if cat { 0.3 } else { 0.24 }, at.y - (if cat { 0.06 } else { 0.1 }), at.z + 0.2)
+        turn = math.Quat.from_euler(.Xyz, 0.75, 0.25, -0.35)
+    } else if kind == .Chicken {
+        at.y += 0.06
+    }
+    math.Mat4.from_scale_rotation_translation(math.Vec3.splat(fit.scale), turn, at)
+}
+
+/// Builds small rigid pieces for one mount.
+priv struct Rack { prefix: str, mount: Mount, out: Vec<Piece> }
+
+priv fn Rack.add(mut r: Rack, name: str, color: u32, cell: f32, move parts: Vec<critters.shape.Part>) {
+    let key = "${r.prefix}${name}"
+    r.out.push(Piece { key, mount: r.mount, a: color, shape: .Parts { parts, cell, bones: 0 } })
+}
+
+/// The same with a two-color paint; `pattern` is the stripe density.
+priv fn Rack.add_painted(mut r: Rack, name: str, paint: critters.species.Paint, a: u32, b: u32, pattern: f32, move parts: Vec<critters.shape.Part>) {
+    let key = "${r.prefix}${name}"
+    r.out.push(Piece { key, mount: r.mount, paint, a, b, pattern, shape: .Parts { parts, cell: 0.02, bones: 0 } })
+}
+
+priv fn outfit(kind: critters.species.Kind, body: critters.species.Body, look: critters.species.Look) -> Vec<Piece> {
+    let cat = kind == .Cat
+    let name = kind.name()
+    // The cat shader numbers its plain light belly 6.
+    let pattern: f32 = if cat && look.pattern == 5 { 6.0 } else { look.pattern.to_f32() }
+    let out: Vec<Piece> = [Piece {
+        key: name.clone(), mount: .Skinned, paint: body.paint, a: look.a, b: look.b, c: look.c, eye: look.eye, pattern, outline: .Thick
+        shape: .Parts { parts: body.parts.clone(), cell: 0.042, bones: body.bones.len() }
+    }]
+    let marked = kind == .Duck && (look.pattern == 2 || look.pattern == 3) || kind == .Chicken && look.pattern >= 2
+    let wing = mix_color(if marked { look.b } else { look.a }, look.b, if kind == .Duck && look.pattern == 1 { 0.0 } else { 0.12 })
+    for r in body.rigid {
+        if r.role == .Comb && look.hat is .Party | .Crown | .Beanie { continue }
+        let a = match r.tint { .Bill => look.d, .BillShade => mix_color(0, look.d, 0.82), .Comb => look.e, .Wing => wing, .Tail => if look.pattern > 0 { look.b } else { look.a } }
+        out.push(Piece {
+            key: "${name}${r.name}", a, pattern: 0.0
+            mount: if r.role == .Jaw { .Jaw } else { .Bone(r.bone) }
+            paint: if r.tint == .Wing { .Wing } else { .Plain }
+            shape: .Parts { parts: r.parts.clone(), cell: 0.022, bones: 0 }
+        })
+    }
+    if cat { out.push(Piece { key: "whiskers", mount: .Bone(critters.species.HEAD), a: critters.species.INK, outline: .None, shape: .Whiskers }) }
+    out.append_move(neckwear(name, body.neck, look))
+    out.append_move(headwear(kind, look))
+    out.append_move(glasses(name, cat, body, look))
+    out
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn band(fit: critters.species.NeckFit, thickness: f32) -> critters.shape.Part {
+    critters.shape.Part { tilt: v(fit.tilt, 0.0, 0.0), ..critters.shape.ring(math.Vec3.ZERO, fit.radius + 0.01, thickness, v(1.0, 1.0, fit.depth), 0.02) }
+}
+
+priv fn neckwear(name: str, fit: critters.species.NeckFit, look: critters.species.Look) -> Vec<Piece> {
+    let rack = Rack { prefix: name.clone(), mount: .Collar, out: [] }
+    let color = look.neck_color
+    let pale = mix_color(color, critters.species.WHITE, 0.75)
+    let front = fit.radius * fit.depth + 0.02
+    let y = -fit.tilt.tan() * front // the front dips
+    match look.neck {
+        .Nothing => {}
+        .Bell => {
+            rack.add("bell-ring", color, 0.02, [band(fit, 0.052)])
+            let at = v(0.0, y - 0.1, front + 0.08)
+            rack.add("bell", 0xffd23e, 0.02, [critters.shape.ball(at, v(0.115, 0.115, 0.115), 0.02), critters.shape.ring(v(0.0, at.y - 0.01, at.z), 0.105, 0.022, math.Vec3.ONE, 0.02)])
+            rack.add("bell-slot", 0x5a3a20, 0.012, [critters.shape.ball(v(0.0, at.y - 0.06, at.z + 0.095), v(0.03, 0.045, 0.03), 0.01)])
+        }
+        .Bow => {
+            rack.add("bow-ring", color, 0.02, [band(fit, 0.052)])
+            let at = v(0.0, y - 0.03, front + 0.07)
+            rack.add_painted("bow", .Spots, color, pale, 1.0, [critters.shape.capsule(v(s * 0.05, at.y, at.z), v(s * 0.2, at.y, at.z - 0.02), 0.045, 0.11, 0.04) for s in [-1.0f32, 1.0]])
+            rack.add("bow-knot", color, 0.02, [critters.shape.ball(v(0.0, at.y, at.z + 0.02), v(0.07, 0.08, 0.07), 0.02)])
+        }
+        .Bandana => {
+            rack.add("bandana-ring", color, 0.02, [band(fit, 0.06)])
+            let z = front + 0.05
+            rack.add_painted("bandana", .Spots, color, pale, 1.0, [
+                critters.shape.capsule(v(-0.2, y + 0.03, z - 0.07), v(0.2, y + 0.03, z - 0.07), 0.06, 0.06, 0.1),
+                critters.shape.capsule(v(0.0, y - 0.02, z - 0.02), v(0.0, y - 0.24, z + 0.04), 0.13, 0.035, 0.12),
+            ])
+        }
+        .Scarf => {
+            rack.add_painted("scarf-ring", .Stripes, color, pale, 26.0, [band(fit, 0.105)])
+            let z = front + 0.06
+            rack.add_painted("scarf-tails", .Stripes, color, pale, 26.0, [
+                critters.shape.Part { form: .Slab { at: v(0.17, y - 0.2, z), half: v(0.085, 0.2, 0.035), round: 0.03 }, tilt: v(-0.12, 0.2, 0.16), blend: 0.03 },
+                critters.shape.ball(v(0.13, y, z), v(0.12, 0.11, 0.09), 0.04),
+            ])
+        }
+    }
+    let Rack { out, .. } = move rack
+    out
+}
+
+priv fn headwear(kind: critters.species.Kind, look: critters.species.Look) -> Vec<Piece> {
+    let color = look.hat_color
+    let pale = mix_color(color, critters.species.WHITE, 0.75)
+    let z: f32 = if kind == .Chicken { 0.02 } else { 0.0 }
+    // Beanies and party hats are cut differently for each head.
+    let rack = Rack { prefix: "hat-${kind.name()}-", mount: .Hat, out: [] }
+    match look.hat {
+        .Nothing => {}
+        .Flower => {
+            let petals: Vec<critters.shape.Part> = []
+            for i in 0..5u64 { let a = i.to_f32() * 1.2566; petals.push(critters.shape.ball(v(a.cos() * 0.13, 0.03, a.sin() * 0.13), v(0.1, 0.045, 0.1), 0.02)) }
+            rack.add("petals", color, 0.02, petals)
+            rack.add("middle", if color == 0xffd23e { 0xffffff } else { 0xffd23e }, 0.02, [critters.shape.ball(v(0.0, 0.06, 0.0), v(0.075, 0.055, 0.075), 0.02)])
+        }
+        .Ribbon => {
+            rack.add_painted("loops", .Spots, color, pale, 1.0, [critters.shape.capsule(v(s * 0.06, 0.06, 0.0), v(s * 0.26, 0.09, s * 0.02), 0.05, 0.13, 0.03) for s in [-1.0f32, 1.0]])
+            rack.add("knot", color, 0.02, [critters.shape.ball(v(0.0, 0.09, 0.02), v(0.085, 0.085, 0.085), 0.02)])
+        }
+        .Party => {
+            rack.add_painted("cone", .Stripes, color, pale, 17.0, [critters.shape.capsule(v(0.0, 0.05, z), v(0.0, 0.5, z), 0.23, 0.03, 0.02)])
+            rack.add("pom", 0xffffff, 0.02, [critters.shape.ball(v(0.0, 0.57, z), v(0.1, 0.1, 0.1), 0.02)])
+        }
+        .Crown => {
+            let parts: Vec<critters.shape.Part> = [critters.shape.ring(v(0.0, 0.05, 0.0), 0.24, 0.06, v(1.0, 1.5, 1.0), 0.03)]
+            for i in 0..6u64 {
+                let a = i.to_f32() * std.f32.PI / 3.0 + std.f32.PI / 6.0
+                parts.push(critters.shape.capsule(v(a.cos() * 0.24, 0.1, a.sin() * 0.24), v(a.cos() * 0.29, 0.32, a.sin() * 0.29), 0.08, 0.03, 0.05))
+            }
+            rack.add("crown", color, 0.02, parts)
+            rack.add("gem", 0xef4056, 0.02, [critters.shape.ball(v(0.0, 0.06, 0.31), v(0.05, 0.06, 0.03), 0.02)])
+        }
+        .Beanie => {
+            let w: f32 = if kind == .Cat { 0.31 } else { 0.4 }
+            rack.add_painted("dome", .Stripes, color, pale, 22.0, [critters.shape.ball(v(0.0, 0.02, -0.02), v(w, 0.3, 0.4), 0.02)])
+            rack.add("brim", pale, 0.02, [critters.shape.ring(v(0.0, -0.04, -0.02), 0.36, 0.075, v(w / 0.38, 1.0, 0.4 / 0.38), 0.02)])
+            rack.add("bobble", pale, 0.02, [critters.shape.ball(v(0.0, 0.38, -0.02), v(0.12, 0.12, 0.12), 0.02)])
+        }
+    }
+    let Rack { out, .. } = move rack
+    out
+}
+
+/// Just in front of an eye; `s` is -1 for the left one and 1 for the right.
+priv fn lens(body: critters.species.Body, s: f32) -> math.Vec3 {
+    let eye = body.eye
+    let size = body.head_size
+    body.head_at.add(v((s * eye.yaw).sin() * eye.pitch.cos() * size.x * 1.06, eye.pitch.sin() * size.y, eye.yaw.cos() * eye.pitch.cos() * size.z * 1.1 + 0.03))
+}
+
+priv fn glasses(name: str, cat: bool, body: critters.species.Body, look: critters.species.Look) -> Vec<Piece> {
+    if look.glasses == .Nothing { return [] }
+    let eye = body.eye
+    let size = body.head_size
+    let color = look.glasses_color
+    let rack = Rack { prefix: name.clone(), mount: .Bone(critters.species.HEAD), out: [] }
+    let r = eye.radius * (if cat { 0.75 } else { 0.72 })
+    let left = lens(body, -1.0)
+    let right = lens(body, 1.0)
+    let up = v(0.0, r * 0.35, 0.05)
+    let bridge = critters.shape.capsule(left.add(up).add(v(r * 0.85, 0.0, 0.0)), right.add(up).sub(v(r * 0.85, 0.0, 0.0)), 0.024, 0.024, 0.02)
+    if look.glasses == .Round {
+        let parts: Vec<critters.shape.Part> = [critters.shape.Part { tilt: v(std.f32.HALF_PI, 0.0, -s * eye.yaw * 0.8), ..critters.shape.ring(lens(body, s), r, 0.026, math.Vec3.ONE, 0.02) } for s in [-1.0f32, 1.0]]
+        parts.push(bridge)
+        rack.add("round", color, 0.014, parts)
+    } else {
+        let parts: Vec<critters.shape.Part> = [critters.shape.Part { tilt: v(0.0, s * eye.yaw * 0.8, 0.0), ..critters.shape.ball(lens(body, s), v(r * 1.12, r * 0.92, 0.05), 0.02) } for s in [-1.0f32, 1.0]]
+        parts.push(bridge)
+        rack.add("shades", color, 0.018, parts)
+    }
+    rack.add("arms", color, 0.014, [
+        critters.shape.capsule(lens(body, s).add(v(s * r * 0.9, 0.02, -r * 0.6)), v(s * size.x * 1.02, body.head_at.y + 0.08, body.head_at.z - 0.05), 0.022, 0.022, 0.01)
+        for s in [-1.0f32, 1.0]
+    ])
+    let Rack { out, .. } = move rack
+    out
+}
