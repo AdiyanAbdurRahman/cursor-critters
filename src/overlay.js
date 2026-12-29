@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Stage, VIEW, ELEV } from './lib/stage.js'; import { Character } from './lib/character.js'; import { Follower } from './lib/follower.js';
 import { HOMES } from './lib/home.js'; import { pointerArt } from './lib/pointer.js';
 const api = window.critter, cv = document.getElementById('c'), hv = document.getElementById('h');
+const CALM = 28; // ms between looks at the pointer while nothing much happens: about 30 pictures a second, or 10 asleep
 const NEAR = 2.1, WIDE = 8, HVIEW = 4.8; // how close it must be to share one picture with its home; the views (world units) for that and for the home alone
 let cfg, stage, chars = {}, fol, inbox = null, clicks = 0, last = performance.now(), acc = 0, skip = 0, key = '', home = null, art = '', win = null, displays = [];
 
@@ -43,11 +44,20 @@ api.onSettings(apply);
 (async () => {
   const c = await api.get(); stage = new Stage(cv); apply(c); api.tick(); requestAnimationFrame(loop);
 })();
+// Standing, sitting or asleep, with everything quick (stars, hearts, the house popping up or away) finished.
+const calm = () => !!fol && (fol.mode === 'asleep' ? fol.mt > 1.5 : fol.mode === 'follow' && fol.idle > 1.2 && !home);
+function next() {
+  if (calm()) setTimeout(() => { api.tick(); requestAnimationFrame(loop); }, CALM); // ask last, so the answer is fresh
+  else { api.tick(); requestAnimationFrame(loop); }
+}
 function loop(now) {
-  requestAnimationFrame(loop); const s = inbox; if (!s) { if (now - last > 500) { last = now; api.tick(); } return; }
-  const dt = Math.min(0.25, (now - last) / 1000); last = now; inbox = null; api.tick(); win = s.win; displays = s.displays;
+  const s = inbox; if (!s) { requestAnimationFrame(loop); if (now - last > 500) { last = now; api.tick(); } return; }
+  inbox = null; try { frame(now, s); } finally { next(); } // one bad picture must not stop the rest
+}
+function frame(now, s) {
+  const dt = Math.min(0.25, (now - last) / 1000); last = now; win = s.win; displays = s.displays;
   if (!fol) { fol = new Follower(s.cur.x - 90, s.cur.y + 24); cv.style.visibility = 'visible'; }
-  acc += dt; const lazy = fol.rest === 2 ? 3 : fol.rest === 1 ? 2 : 1; // draw less often while it naps
+  acc += dt; const lazy = fol.mode === 'asleep' && calm() ? 3 : 1; // draw even less often while it sleeps
   const wake = s.down || clicks || !fol.last || Math.hypot(s.cur.x - fol.last.x, s.cur.y - fol.last.y) > 1; if (++skip < lazy && !wake) return;
   skip = 0; const ch = stage.char, o = { scale: cfg.size, gap: cfg.gap, speed: cfg.speed, restAfter: cfg.restAfter, home: cfg.home, homeAt };
   // Slow computer? Take several small steps per picture, so it still keeps up with the pointer.
