@@ -4,7 +4,7 @@ execSync('node build.mjs', { stdio: 'inherit' });
 const S = 'out/stage'; rmSync('out', { recursive: true, force: true }); mkdirSync(S, { recursive: true });
 const pkg = JSON.parse(readFileSync('package.json'));
 writeFileSync(S + '/package.json', JSON.stringify({ name: pkg.name, productName: pkg.productName, version: pkg.version, description: pkg.description, author: pkg.author, main: pkg.main}));
-for (const f of ['main.js', 'preload.js', 'native.js', 'overlay.html', 'studio.html']) cpSync('src/' + f, S + '/src/' + f);
+for (const f of ['main.js', 'preload.js', 'native.js', 'updater.js', 'overlay.html', 'studio.html', 'update.html']) cpSync('src/' + f, S + '/src/' + f);
 cpSync('dist', S + '/dist', { recursive: true, filter: (f) => !f.endsWith('sheet.js') }); cpSync('assets', S + '/assets', { recursive: true });
 cpSync('native/winmouse.node', S + '/native/winmouse.node');
 const out = await packager({ dir: S, out: 'out', platform: 'win32', arch: 'x64', prune: false, overwrite: true, icon: 'assets/icon.ico', asar: { unpack: '**/*.node' }, electronVersion: JSON.parse(readFileSync('package.json')).devDependencies.electron, electronLanguages: ['en-US'],

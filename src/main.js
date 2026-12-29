@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, powerMonitor, globalShortcut, nativeImage } = require('electron');
-const fs = require('fs'), path = require('path'), native = require('./native');
+const fs = require('fs'), path = require('path'), native = require('./native'), updater = require('./updater');
 app.setAppUserModelId('CursorCritters');
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
@@ -86,4 +86,5 @@ app.whenReady().then(() => {
   for (const e of ['resume', 'unlock-screen']) powerMonitor.on(e, () => setTimeout(applyPointer, 800)); // Windows puts its own pointers back after these
   if (cfg.startup && app.isPackaged) app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] }); // in case the app was moved
   sync(); if (!process.argv.includes('--hidden') || !cfg.looks) openStudio();
+  updater.start({ icon, web }, (i) => send(studio, 'update', i));
 });
