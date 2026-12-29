@@ -1,7 +1,7 @@
 {
   "name": "cursor-critters",
   "productName": "Cursor Critters",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Cartoon sticker characters that follow your cursor",
   "main": "src/main.js",
   "author": "AdiyanAbdurRahman",

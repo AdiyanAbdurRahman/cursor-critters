@@ -21,6 +21,7 @@ By contributing, you agree that your work is shared under the [MIT License](LICE
 | `src/overlay.js` | The character on the desktop |
 | `src/studio.js` | The studio window |
 | `src/main.js` | Windows, tray icon and settings |
+| `src/updater.js`, `src/update.js` | The update check and its popup |
 | `native/winmouse.c` | Mouse buttons and pointer swapping |
 
 ## The Linux version
@@ -62,6 +63,16 @@ In `linux/`, run `blood test` for the tests and `blood run` to start it. To see 
 `native/winmouse.node` is built from `native/winmouse.c`. After changing the C file, rebuild it with MinGW-w64:
 
     x86_64-w64-mingw32-gcc -O2 -s -shared -static-libgcc -fno-strict-aliasing native/winmouse.c -o native/winmouse.node -luser32
+
+## Releasing for Windows
+
+Installed apps look at the latest GitHub release when they start, and offer it if its number is higher than theirs.
+
+1. Raise `version` in `package.json`, for example to `1.2.0`, and run `npm run package`.
+2. Make a GitHub release tagged `v1.2.0`, with three numbers, and attach `out/Cursor-Critters-Setup.exe` under exactly that name.
+3. Describe the changes in the release notes. People see them in the update popup, and when they hover over the studio's update icon.
+
+Drafts and pre-releases are never offered.
 
 ## Checking visuals without Windows
 

@@ -93,6 +93,13 @@ Section
   WriteRegStr HKCU "${UK}" UninstallString '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UK}" NoModify 1
   WriteRegDWORD HKCU "${UK}" NoRepair 1
+  ; started by the app to update itself: open the new version, without the studio
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\${APP}.exe" --hidden'
+  ${EndIf}
 SectionEnd
 
 Section Uninstall

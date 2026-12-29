@@ -38,7 +38,7 @@ const FRAG = /* glsl */`
 precision highp float;
 varying vec3 vP; varying vec3 vN; varying vec4 vR; varying vec3 vV;
 uniform vec3 cA,cB,cC,cEye,cInk; uniform float uPat; uniform float uBoil;
-uniform vec3 uHC,uHR; uniform float uOpen; uniform vec2 uLook; uniform float uHappy; uniform float uMouth; uniform float uFlat;
+uniform vec3 uHC,uHR; uniform float uOpen; uniform vec2 uLook; uniform float uHappy; uniform float uDizzy; uniform float uMouth; uniform float uFlat;
 ${NOISE}
 float aa(float d){float w=fwidth(d)*.75+1e-5;return smoothstep(w,-w,d);}
 float ell(vec2 p,vec2 r){float k=length(p/r);return (k-1.)*min(r.x,r.y);}
@@ -48,6 +48,10 @@ float arc(vec2 p,float w,float c,float t){float x=clamp(p.x,-w,w);return length(
 vec3 eyes(vec3 col,vec2 a,vec2 at,vec2 r,float big){
   float s=sign(a.x); vec2 e=vec2(abs(a.x)-at.x,a.y-at.y);
   e.x*=cos(a.y);
+  if(uDizzy>.5){ // a slowly turning spiral
+    vec2 q=e/r; float l=length(q), k=abs(fract(l*1.7+atan(q.y,q.x)*.159155-uDizzy)-.5)-.2;
+    col=mix(col,cInk,aa(ell(e,r+.03))); return mix(col,mix(vec3(1.),cInk,aa(k*.12)),aa(ell(e,r)));
+  }
   float o=clamp(uOpen,0.,1.);
   if(o<.22||uHappy>.5){
     float c=uHappy>.5?-3.8:3.2;
@@ -226,7 +230,7 @@ export const col = (h) => new THREE.Color(h);
 export function shared() {
   return {
     uBoil: { value: 0 }, uW: { value: 0.032 }, cInk: { value: col('#2b1a2e') },
-    uOpen: { value: 1 }, uLook: { value: new THREE.Vector2() }, uHappy: { value: 0 }, uMouth: { value: 0 },
+    uOpen: { value: 1 }, uLook: { value: new THREE.Vector2() }, uHappy: { value: 0 }, uDizzy: { value: 0 }, uMouth: { value: 0 },
   };
 }
 

@@ -10,6 +10,7 @@ A cartoon cat, duck or chicken that follows your cursor around Windows. They loo
 
 - Walk or run after your pointer, and turn to face any direction
 - Paw, nibble or peck when you click, and hang on when you drag
+- Get dizzy when you circle the pointer around them a few times
 - Sit down when you stop moving, then run to a house or nest at the bottom left of the screen to sleep
 - Let every click through to whatever is underneath
 
@@ -25,7 +26,9 @@ Run the installer and pick a folder. It doesn't need administrator rights.
 
 The app isn't signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**. If you'd rather not, you can build it yourself from this code.
 
-The app reads your pointer position and whether a mouse button is down, so the character can react. It doesn't read the keyboard, apart from its own shortcut, and has no accounts, analytics or network features.
+The app reads your pointer position and whether a mouse button is down, so the character can react. It doesn't read the keyboard, apart from its own shortcut, and has no accounts or analytics.
+
+Each time it starts, it asks GitHub once whether there is a newer version. If there is, it shows what's new and offers to update; choose **Not now** to stay on the one you have. Nothing about you is sent, and it uses the network for nothing else.
 
 ## Linux
 
