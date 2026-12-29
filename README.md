@@ -10,6 +10,7 @@ A cartoon cat, duck or chicken that follows your cursor around Windows. They loo
 
 - Walk or run after your pointer, and turn to face any direction
 - Paw, nibble or peck when you click, and hang on when you drag
+- Get dizzy when you circle the pointer around them a few times
 - Sit down when you stop moving, then run to a house or nest at the bottom left of the screen to sleep
 - Let every click through to whatever is underneath
 

@@ -13,9 +13,11 @@ export const ROUTINE = {
 };
 export const YAWN = 1.6;
 const FACE = 0.3, CLICK_PATIENCE = 0.2;
+// Circling the pointer around it: turns fade at CALM_DOWN radians a second, and SPUN of them left over make it dizzy.
+const SPUN = 4 * Math.PI, CALM_DOWN = 2.5, DIZZY = 3.4, WHIRL = 1;
 
 export class Follower {
-  constructor(x, y) { this.x = x; this.y = y; this.h = 0.4; this.vx = 0; this.vz = 0; this.idle = 0; this.go = 0; this.rest = 0; this.queue = 0; this.held = 0; this.drag = false; this.last = null; this.mode = 'follow'; this.mt = 0; this.bed = null; this.grabbed = false; }
+  constructor(x, y) { this.x = x; this.y = y; this.h = 0.4; this.vx = 0; this.vz = 0; this.idle = 0; this.go = 0; this.rest = 0; this.queue = 0; this.held = 0; this.drag = false; this.last = null; this.mode = 'follow'; this.mt = 0; this.bed = null; this.grabbed = false; this.spin = 0; this.around = null; }
 
   // cur: pointer in screen px, S px per world unit
   step(dt, cur, down, clicked, char, o) {
@@ -24,6 +26,9 @@ export class Follower {
     // Coming from below, stand further back so the body never covers what is being pointed at.
     const under = Math.max(0, -tz / dist) ** 2;
     const moved = this.last ? Math.hypot(cur.x - this.last.x, cur.y - this.last.y) : 0; this.last = { x: cur.x, y: cur.y };
+
+    if (this.mode === 'dizzy') return this.dizzy(dt);
+    this.circled(dt, cur, u); if (Math.abs(this.spin) > SPUN) { this.mode = 'dizzy'; this.mt = 0; this.h0 = this.h; this.way = Math.sign(this.spin); this.bed = null; this.queue = 0; this.rest = 0; this.go = 0; return this.dizzy(dt); }
 
     if (clicked) { this.queue = CLICK_PATIENCE; this.from = { ...cur }; this.held = 0; }
     if (down) { this.held += dt; if (!this.drag && this.held > 0.12 && this.from && Math.hypot(cur.x - this.from.x, cur.y - this.from.y) > 7) this.drag = true; }
@@ -60,6 +65,24 @@ export class Follower {
     const target = new THREE.Vector3(Math.sin(a) * reach, TAP_H, Math.cos(a) * reach);
     if (this.queue > 0) { this.queue -= dt; if (!this.drag && err < 0.9 && Math.abs(a) < 0.9) { char.tap(target); this.queue = 0; } if (this.drag) this.queue = 0; }
     return { drift: new THREE.Vector3(dx, 0, dz), ctl: { speed: fwd ? sp : -sp, turn, rest: this.rest, drag: (this.grabbed = this.drag && (this.grabbed || err < 0.9)) && err < 1.6, target, look: [a, sp > 0.5 ? 0 : clamp(0.12 - 0.1 * (dist - 1.3), -0.1, 0.2)] } };
+  }
+
+  // Adds up how far the pointer has gone around the middle of the body. Back and forth cancels out.
+  circled(dt, cur, u) {
+    const x = cur.x - this.x, y = cur.y - this.y + 0.8 * C * u, a = Math.hypot(x, y) > 0.35 * u ? Math.atan2(x, y) : null;
+    const d = a === null || this.around === null ? 0 : wrap(a - this.around); this.around = a;
+    if (this.mode !== 'follow' || this.drag) { this.spin = 0; return; }
+    if (Math.abs(d) < 2.2) this.spin += d; // more than that is a jump across, not a turn
+    this.spin = Math.sign(this.spin) * Math.max(0, Math.abs(this.spin) - CALM_DOWN * dt);
+  }
+
+  // Whirls on around the way it was going, ends up facing you, and wobbles until its head clears.
+  dizzy(dt) {
+    this.mt += dt; const p = Math.min(1, this.mt / WHIRL), e = 1 - (1 - p) ** 3, off = wrap(FACE - this.h0), total = off + (off * this.way < 0 ? 2 : 1) * 2 * Math.PI * this.way;
+    const h = this.h0 + total * e + 0.22 * p * Math.sin(this.mt * 3.1), turn = wrap(h - this.h) / dt; this.h = wrap(h);
+    this.vx = this.vz = 0; this.idle = 0; this.held = 0;
+    if (this.mt >= DIZZY) { this.mode = 'follow'; this.mt = 0; this.spin = 0; this.around = null; }
+    return { drift: new THREE.Vector3(), ctl: { speed: 0, turn, rest: 0, drag: false, target: null, look: [0, 0], act: { k: 'dizzy', p: Math.min(1, this.mt / DIZZY || 1) } } };
   }
 
   walkTo(x, y, dt, o, max, back) {

@@ -84,9 +84,19 @@ export class Stage {
       const pop = Math.min(1, k * 7) * (k > 0.7 ? (1 - k) / 0.3 : 1); f.m.scale.setScalar(Math.max(0.001, f.s * (1 + (f.grow || 0) * k) * pop));
       f.m.quaternion.copy(this.cam.quaternion); f.m.rotateZ(f.rot * (k - 0.5) * 0.6); return true;
     });
+    this.dizzyStars(c);
     const s = this.shadow, w = c.w, h = 1 - Math.min(0.5, c.hop * 0.5), lz = c.B.body.position.z;
     s.rotation.y = this.heading; const off = this.toWorld(new THREE.Vector3(0, 0, lz + (c.cat ? 0.02 : 0.05))); s.position.set(off.x + 0.06, 0, off.z);
     s.scale.set((c.cat ? 0.62 : 0.6) * h, (c.cat ? 0.92 : 0.72) * h, 1); s.material.uniforms.a.value = 0.36 * h;
+  }
+  // three stars going around its head
+  dizzyStars(c) {
+    const k = c.act === 'dizzy' ? c.actE : 0; if (k < 0.02 && !this.ring) return;
+    if (!this.ring) { this.ring = new THREE.Group(); this.scene.add(this.ring); for (let i = 0; i < 3; i++) this.ring.add(new THREE.Mesh(this.pg ||= new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: this.tex.star, transparent: true, alphaTest: 0.4 }))); }
+    this.ring.visible = k >= 0.02; if (!this.ring.visible) return;
+    const H = c.S.head, R = H.r[0] * 1.2; c.root.updateWorldMatrix(true, true);
+    const at = c.B.head.localToWorld(new THREE.Vector3(H.c[0], H.c[1] + H.r[1] * 0.95, H.c[2]).sub(c.rest.head));
+    this.ring.children.forEach((m, i) => { const a = c.t * 4.5 + (i * 2 * Math.PI) / 3; m.position.set(at.x + Math.cos(a) * R, at.y + 0.06 * Math.sin(a * 2), at.z + Math.sin(a) * R); m.quaternion.copy(this.cam.quaternion); m.rotateZ(0.3 * Math.sin(a)); m.scale.setScalar(0.36 * k); });
   }
   render() {
     const r = this.r; r.setRenderTarget(this.rt); r.clear(); r.render(this.scene, this.cam);
