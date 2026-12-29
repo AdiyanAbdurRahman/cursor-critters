@@ -1,0 +1,340 @@
+namespace critters.studio
+
+priv const FUR: [u32; 7] = [0xffffff, 0xffe9c9, 0xffa94a, 0xc9682f, 0x77503f, 0xa9b4c6, 0x4a4660]
+priv const FEATHERS: [u32; 7] = [0xffffff, 0xffd93b, 0xffa94a, 0xc9682f, 0xa9dcf2, 0xd6b8f2, 0x4d5274]
+priv const EYES: [u32; 7] = [0x8ccf5a, 0xffd23e, 0x58aef2, 0xc78bf0, 0xe88a3a, 0x5b3a2a, 0xff8fa8]
+priv const BILLS: [u32; 7] = [0xffc02e, 0xff9a35, 0xff7a4a, 0xf7a6b0, 0xb9bdd2, 0x6b6880, 0x8a5a3a]
+priv const COMBS: [u32; 7] = [0xee3e46, 0xff7a59, 0xff8fb0, 0xb32a52, 0x8d64d8, 0x4a4660, 0xffb52e]
+priv const CLOTH: [u32; 7] = [0xef4056, 0xffd23e, 0x3fae8f, 0x2f7fe0, 0x8d64d8, 0xff86a8, 0x2b1a2e]
+
+priv const NECKS: [critters.species.Neck; 5] = [.Nothing, .Bell, .Bow, .Bandana, .Scarf]
+priv const NECK_NAMES: [str; 5] = ["Nothing", "Bell collar", "Bow tie", "Bandana", "Scarf"]
+priv const HATS: [critters.species.Hat; 6] = [.Nothing, .Flower, .Ribbon, .Party, .Crown, .Beanie]
+priv const HAT_NAMES: [str; 6] = ["Nothing", "Flower", "Ribbon", "Party hat", "Crown", "Beanie"]
+priv const GLASSES: [critters.species.Glasses; 3] = [.Nothing, .Round, .Shades]
+priv const GLASSES_NAMES: [str; 3] = ["Nothing", "Round glasses", "Sunglasses"]
+
+priv const POINTERS: [critters.cursor.Style; 3] = [.Normal, .Arrow, .Dot]
+priv const POINTER_NAMES: [str; 3] = ["Normal arrow", "Sticker arrow", "Small dot"]
+
+priv const ACTIONS: [Action; 7] = [.Stand, .Walk, .Run, .Tap, .Grab, .Rest, .Sleep]
+
+priv fn action_name(a: Action, kind: critters.species.Kind) -> str {
+    match a {
+        .Stand => "Stand"
+        .Walk => "Walk"
+        .Run => "Run"
+        .Tap => match kind { .Cat => "Paw", .Duck => "Nibble", .Chicken => "Peck" }
+        .Grab => "Grab"
+        .Rest => "Rest"
+        .Sleep => "Sleep"
+    }
+}
+
+priv fn index_of<T: Eq>(all: [T], one: T) -> u64 {
+    for i in 0..all.len() { if all[i] == one { return i } }
+    0
+}
+
+priv fn who_area(s: Studio, i: u64) -> critters.ui.Area {
+    // In the middle, or higher where the buttons below would cover it.
+    let top = std.f32.max(48.0, std.f32.min(s.canvas.height * 0.5 - 178.0, moves_area(s).y - 360.0))
+    critters.ui.area(16.0, top + i.to_f32() * 120.0, 104.0, 116.0)
+}
+
+/// Half a screen in a tiling desktop is too narrow for one row of buttons.
+priv fn moves_rows(s: Studio) -> u64 { if s.canvas.width - ASIDE < 400.0 { 2 } else { 1 } }
+
+priv fn moves_area(s: Studio) -> critters.ui.Area {
+    let height = 40.0 * moves_rows(s).to_f32()
+    critters.ui.area(0.0, s.canvas.height - 22.0 - height, s.canvas.width - ASIDE, height)
+}
+
+/// Whether (x, y) is on a control rather than the character.
+priv fn over_left_buttons(s: Studio, x: f32, y: f32) -> bool {
+    for i in 0..3u64 { if who_area(s, i).has(x, y) { return true } }
+    moves_area(s).has(x, y)
+}
+
+priv fn draw_left(mut s: Studio, a: critters.ui.Area) needs { critters.gl.Gl } {
+    s.canvas.text(.Title, 26.0, 38.0, PAPER, "Cursor Critters")
+    let tip = "Drag to spin, scroll to zoom, click to poke"
+    let tip_left = a.width - 24.0 - s.canvas.text_width(.Hint, tip)
+    if tip_left > 50.0 + s.canvas.text_width(.Title, "Cursor Critters") { s.canvas.text(.Hint, tip_left, 35.0, 0xd9efeb, tip) }
+    for i in 0..3u64 {
+        let kind = critters.species.KINDS[i]
+        let r = who_area(s, i)
+        if was_clicked(mut s, r) && kind != s.settings.kind {
+            change(mut s, critters.settings.Settings { kind, ..s.settings })
+            show_kind(mut s)
+        }
+        if kind == s.settings.kind { s.canvas.fill(r, 18.0, DEEP) } else if is_over(mut s, r) { s.canvas.shape(r, 18.0, PAPER, 0.12, 0.0, .Flat) }
+        if s.portraits[i].shows.is_some() { s.canvas.picture(s.portraits[i].picture, critters.ui.area(r.x, r.y, 104.0, 92.0), 0.0, 0.063, 1.0, 0.948) }
+        s.canvas.text_centered(.Button, r, r.y + 105.0, PAPER, kind.name())
+    }
+    let moves = moves_area(s)
+    let in_row: u64 = if moves_rows(s) == 1 { ACTIONS.len() } else { 4 }
+    let first: u64 = 0
+    while first < ACTIONS.len() {
+        draw_moves(mut s, critters.ui.area(moves.x, moves.y + (first / in_row).to_f32() * 40.0, moves.width, 40.0), first, std.num.min(first + in_row, ACTIONS.len()))
+        first += in_row
+    }
+    // Long enough for a desktop that only tells once the pointer moves.
+    if std.perf.now_ns() - s.seen_at > 1_500_000_000 { draw_notice(mut s, a) }
+}
+
+/// The buttons for some of `ACTIONS`, in the middle of `row`.
+priv fn draw_moves(mut s: Studio, row: critters.ui.Area, first: u64, end: u64) needs { critters.gl.Gl } {
+    let widths: Vec<f32> = [s.canvas.text_width(.Button, action_name(k, s.settings.kind)) for k in ACTIONS]
+    let total = (end - first - 1).to_f32() * 6.0
+    for i in first..end { total += widths[i] }
+    // Narrow windows get narrower buttons.
+    let sides = 2.0 * (end - first).to_f32()
+    let pad = std.f32.clamp((row.width - 16.0 - total) / sides, 5.0, 15.0)
+    let left = row.x + (row.width - total - sides * pad) * 0.5
+    for i in first..end {
+        let action = ACTIONS[i]
+        let r = critters.ui.area(left, row.y + 5.0, widths[i] + 2.0 * pad, 33.0)
+        if was_clicked(mut s, r) {
+            s.preview.bedtime = 0.0
+            if action == .Tap {
+                s.preview.action = .Stand
+                s.preview.critter.tap(FRONT)
+            } else { s.preview.action = action }
+        }
+        let on = action == s.preview.action
+        let over = is_over(mut s, r)
+        s.canvas.fill(r, 12.0, if on { PAPER } else if over { 0x174a44 } else { DEEP })
+        s.canvas.text(.Button, left + pad, r.y + 21.0, if on { INK } else { PAPER }, action_name(action, s.settings.kind))
+        left += r.width + 6.0
+    }
+}
+
+/// Wayland hides the pointer from apps, so say what is missing.
+priv fn draw_notice(mut s: Studio, a: critters.ui.Area) needs { critters.gl.Gl } {
+    let width = std.f32.min(440.0, a.width - 24.0)
+    let advice = if s.host == .Gnome { "Turn on the Cursor Critters extension in GNOME's Extensions app. If you just installed it, log out and back in first." } else { "Move the mouse once. If this stays, your desktop doesn't tell apps where the pointer is. An X11 session always does." }
+    let lines = s.canvas.wrap(.Hint, width - 36.0, advice)
+    let box = critters.ui.area((a.width - width) * 0.5, 62.0, width, 56.0 + 18.0 * lines.len().to_f32())
+    s.canvas.fill(box, 14.0, YOLK)
+    s.canvas.text(.Label, box.x + 18.0, box.y + 28.0, INK, "Your critter can't see the pointer yet")
+    let y = box.y + 50.0
+    for line in lines {
+        s.canvas.text(.Hint, box.x + 18.0, y, INK, line)
+        y += 18.0
+    }
+}
+
+priv fn draw_aside(mut s: Studio, a: critters.ui.Area) needs { critters.gl.Gl } {
+    s.canvas.fill(a, 0.0, PAPER)
+    let page = critters.ui.area(a.x, 54.0, a.width, a.height - 54.0 - 82.0)
+    if page.has(s.mouse.x, s.mouse.y) && s.mouse.wheel != 0.0 {
+        s.scroll += s.mouse.wheel * 60.0
+        s.picker = .None
+    }
+    s.scroll = std.f32.clamp(s.scroll, 0.0, std.f32.max(0.0, s.page_height - page.height))
+    s.canvas.clip(page)
+    // Controls scrolled out of sight must not react, also not to a press on what covers them.
+    let mouse = s.mouse
+    let hidden = if mouse.down { !page.has(mouse.from_x, mouse.from_y) } else { !page.has(mouse.x, mouse.y) }
+    if hidden { s.mouse = Mouse { x: -1.0, y: -1.0, from_x: -1.0, from_y: -1.0, released: false, ..mouse } }
+    let top = page.y + 18.0 - s.scroll
+    let end = if s.tab == .Look { draw_look(mut s, a.x + 24.0, top, a.width - 48.0) } else { draw_desk(mut s, a.x + 24.0, top, a.width - 48.0) }
+    s.page_height = end - top + 42.0
+    if hidden { s.mouse = mouse }
+    s.canvas.unclip()
+    if s.page_height > page.height {
+        let share = page.height / s.page_height
+        let track = critters.ui.area(a.x + a.width - 16.0, page.y, 16.0, page.height)
+        let dragged = s.mouse.down && track.has(s.mouse.from_x, s.mouse.from_y)
+        if dragged {
+            s.scroll = std.f32.clamp((s.mouse.y - page.y) / page.height - share * 0.5, 0.0, 1.0 - share) * s.page_height
+            s.picker = .None
+        }
+        let color: u32 = if dragged || track.has(s.mouse.x, s.mouse.y) { 0x9fadba } else { 0xc5cfd8 }
+        s.canvas.fill(critters.ui.area(a.x + a.width - 8.0, page.y + s.scroll * share + 3.0, 5.0, page.height * share - 6.0), 2.5, color)
+    }
+
+    s.canvas.fill(critters.ui.area(a.x, 52.0, a.width, 2.0), 0.0, SHEET)
+    let left = a.x + 24.0
+    for (tab, name) in [(Tab.Look, "Look"), (Tab.Desk, "On your desktop")] {
+        let w = s.canvas.text_width(.Tab, name)
+        if was_clicked(mut s, critters.ui.area(left - 8.0, 8.0, w + 16.0, 46.0)) && s.tab != tab {
+            s.tab = tab
+            s.scroll = 0.0
+            s.picker = .None
+        }
+        s.canvas.text(.Tab, left, 34.0, if s.tab == tab { INK } else { SOFT }, name)
+        if s.tab == tab { s.canvas.fill(critters.ui.area(left, 50.0, w, 4.0), 0.0, TOMATO) }
+        left += w + 22.0
+    }
+
+    s.canvas.fill(critters.ui.area(a.x, a.height - 82.0, a.width, 2.0), 0.0, SHEET)
+    let live = critters.ui.area(a.x + 24.0, a.height - 66.0, a.width - 48.0, 46.0)
+    if was_clicked(mut s, live) { change(mut s, critters.settings.Settings { visible: !s.settings.visible, ..s.settings }) }
+    let over = is_over(mut s, live)
+    s.canvas.fill(live, 14.0, if s.settings.visible { if over { SHEET_HOVER } else { SHEET } } else if over { 0xffc91a } else { YOLK })
+    s.canvas.text_centered(.Big, live, live.y + 29.0, INK, if s.settings.visible { "Hide from desktop" } else { "Show on desktop" })
+}
+
+priv fn draw_heading(s: Studio, x: f32, y: f32, name: str) needs { critters.gl.Gl } { s.canvas.text(.Heading, x, y + 14.0, INK, name) }
+
+/// Draws the page from `y` down and returns where it ends.
+priv fn draw_look(mut s: Studio, x: f32, start: f32, width: f32) -> f32 needs { critters.gl.Gl } {
+    let kind = s.settings.kind
+    let closet = critters.species.closet(kind)
+    let y = start
+    draw_heading(s, x, y, "Ready-made")
+    let surprise = "Surprise me"
+    let w = s.canvas.text_width(.Link, surprise)
+    let link = critters.ui.area(x + width - w - 6.0, y - 4.0, w + 12.0, 24.0)
+    if was_clicked(mut s, link) {
+        let look = random_look(mut s)
+        wear_new(mut s, look)
+    }
+    s.canvas.text(.Link, x + width - w, y + 14.0, 0x1f6fd6, surprise)
+    if is_over(mut s, link) { s.canvas.fill(critters.ui.area(x + width - w, y + 17.0, w, 1.0), 0.0, 0x1f6fd6) }
+    y += 28.0
+
+    s.canvas.fill(critters.ui.area(x, y, width, 248.0), 6.0, SHEET)
+    let column = (width - 8.0) / 3.0
+    for i in 0..closet.looks.len() {
+        let r = critters.ui.area(x + 4.0 + (i % 3).to_f32() * column, y + 6.0 + (i / 3).to_f32() * 118.0, column, 116.0)
+        if was_clicked(mut s, r) { wear_new(mut s, closet.looks[i].look) }
+        if is_over(mut s, r) { s.canvas.fill(r, 10.0, SHEET_HOVER) }
+        let shows: Option<(critters.species.Kind, critters.species.Look)> = .Some((kind, closet.looks[i].look))
+        if s.portraits[i + 3].shows == shows {
+            // The picture is square; show the 92 pixels around the character.
+            let above = (column - 92.0) * 0.55 / column
+            s.canvas.picture(s.portraits[i + 3].picture, critters.ui.area(r.x, r.y, column, 92.0), 0.0, above, 1.0, above + 92.0 / column)
+        }
+        s.canvas.text_centered(.Name, r, r.y + 106.0, INK, closet.looks[i].name)
+    }
+    y += 272.0
+
+    let look = s.settings.look()
+    draw_heading(s, x, y, "Pattern")
+    y += 28.0
+    let (pattern, tall) = draw_chips(mut s, x, y, width, closet.patterns, look.pattern.to_u64())
+    if pattern is .Some(i) { set_look(mut s, critters.species.Look { pattern: i.to_u32(), ..look }) }
+    y += tall + 24.0
+
+    draw_heading(s, x, y, "Colors")
+    y += 28.0
+    for swatch in closet.swatches {
+        let line = y + 22.0
+        let words = s.canvas.wrap(.Body, 108.0, swatch.name)
+        if words.len() > 1 { line -= 8.0 }
+        for word in words {
+            s.canvas.text(.Body, x, line, INK, word)
+            line += 17.0
+        }
+        draw_dots(mut s, x + 120.0, y + 7.0, swatch.slot, match swatch.slot { .Eye => EYES, .D => BILLS, .E => COMBS, .A | .B | .C | .Neck | .Hat | .Glasses => if kind == .Cat { FUR } else { FEATHERS } })
+        y += 36.0
+    }
+    y += 24.0
+
+    draw_heading(s, x, y, "Around the neck")
+    let (neck, neck_tall) = draw_chips(mut s, x, y + 28.0, width, NECK_NAMES, index_of(NECKS, look.neck))
+    if neck is .Some(i) { set_look(mut s, critters.species.Look { neck: NECKS[i], ..look }) }
+    y = accessory_color(mut s, x, y + 28.0 + neck_tall, .Neck, look.neck != .Nothing)
+
+    draw_heading(s, x, y, "On the head")
+    let (hat, hat_tall) = draw_chips(mut s, x, y + 28.0, width, HAT_NAMES, index_of(HATS, look.hat))
+    if hat is .Some(i) { set_look(mut s, critters.species.Look { hat: HATS[i], ..look }) }
+    y = accessory_color(mut s, x, y + 28.0 + hat_tall, .Hat, look.hat != .Nothing)
+
+    draw_heading(s, x, y, "Glasses")
+    let (glasses, glasses_tall) = draw_chips(mut s, x, y + 28.0, width, GLASSES_NAMES, index_of(GLASSES, look.glasses))
+    if glasses is .Some(i) { set_look(mut s, critters.species.Look { glasses: GLASSES[i], ..look }) }
+    accessory_color(mut s, x, y + 28.0 + glasses_tall, .Glasses, look.glasses != .Nothing) - 24.0
+}
+
+/// The color row under an accessory it applies to; returns where the next section starts.
+priv fn accessory_color(mut s: Studio, x: f32, y: f32, slot: critters.species.Slot, worn: bool) -> f32 needs { critters.gl.Gl } {
+    if !worn { return y + 24.0 }
+    s.canvas.text(.Body, x, y + 30.0, INK, "Color")
+    draw_dots(mut s, x + 120.0, y + 15.0, slot, CLOTH)
+    y + 68.0
+}
+
+priv fn wear_new(mut s: Studio, look: critters.species.Look) {
+    set_look(mut s, look)
+    s.preview.critter.jump(2.2)
+}
+
+priv fn random_look(mut s: Studio) -> critters.species.Look {
+    let closet = critters.species.closet(s.settings.kind)
+    let base = closet.looks[s.rng.below(closet.looks.len())].look
+    let hat = if s.rng.unit_f32() < 0.45 { critters.species.Hat.Nothing } else { HATS[s.rng.below(6)] }
+    let glasses = if s.rng.unit_f32() < 0.75 { critters.species.Glasses.Nothing } else { GLASSES[1 + s.rng.below(2)] }
+    critters.species.Look {
+        pattern: s.rng.below(closet.patterns.len()).to_u32(), neck: NECKS[s.rng.below(5)], neck_color: CLOTH[s.rng.below(7)]
+        hat, hat_color: CLOTH[s.rng.below(7)], glasses, ..base
+    }
+}
+
+/// A setting's name with its value on the right, and a hint no wider than `room` below. Returns where
+/// the control goes.
+priv fn draw_label(s: Studio, x: f32, y: f32, width: f32, room: f32, name: str, value: str, hint: str) -> f32 needs { critters.gl.Gl } {
+    s.canvas.text(.Label, x, y + 14.0, INK, name)
+    if !value.is_empty() { s.canvas.text(.Body, x + width - s.canvas.text_width(.Body, value), y + 14.0, SOFT, value) }
+    let line = y + 20.0
+    if !hint.is_empty() {
+        for words in s.canvas.wrap(.Hint, room, hint) {
+            s.canvas.text(.Hint, x, line + 16.0, SOFT, words)
+            line += 18.0
+        }
+        line += 3.0
+    }
+    line
+}
+
+/// The line under a setting; returns where the next one starts.
+priv fn draw_rule(s: Studio, x: f32, y: f32, width: f32) -> f32 needs { critters.gl.Gl } {
+    s.canvas.fill(critters.ui.area(x, y + 13.0, width, 2.0), 0.0, SHEET)
+    y + 28.0
+}
+
+priv fn draw_range(mut s: Studio, x: f32, y: f32, width: f32, name: str, value: str, hint: str, now: f32, low: f32, high: f32, step: f32) -> (f32, f32) needs { critters.gl.Gl } {
+    let at = draw_label(s, x, y, width, width, name, value, hint) + 10.0
+    let new = draw_slider(mut s, x, at, width, now, low, high, step)
+    (new, draw_rule(s, x, at + 18.0, width))
+}
+
+priv fn draw_check(mut s: Studio, x: f32, y: f32, width: f32, name: str, hint: str, on: bool) -> (bool, f32) needs { critters.gl.Gl } {
+    let end = draw_label(s, x, y, width, width - 54.0, name, "", hint)
+    let new = draw_switch(mut s, x + width - 42.0, y, on)
+    (new, draw_rule(s, x, end, width))
+}
+
+priv fn draw_desk(mut s: Studio, x: f32, start: f32, width: f32) -> f32 needs { critters.gl.Gl } {
+    let o = s.settings
+    let y = start
+    let (size, y1) = draw_range(mut s, x, y, width, "Size", if o.size < 24.0 { "Small" } else if o.size < 36.0 { "Medium" } else if o.size < 55.0 { "Large" } else { "Huge" }, "", o.size, 16.0, 80.0, 1.0)
+    let (speed, y2) = draw_range(mut s, x, y1, width, "Running speed", if o.speed < 0.75 { "Lazy" } else if o.speed < 1.25 { "Normal" } else { "Zoomies" }, "", o.speed, 0.4, 1.8, 0.1)
+    let (gap, y3) = draw_range(mut s, x, y2, width, "Distance from the pointer", if o.gap < 0.45 { "Close" } else if o.gap < 1.25 { "Nearby" } else { "Far" }, "", o.gap, 0.0, 2.0, 0.1)
+    let (rest_after, y4) = draw_range(mut s, x, y3, width, "Rest after", "${o.rest_after.to_u32()} seconds", "Sits down after this long without mouse movement. Bedtime comes a little later.", o.rest_after, 3.0, 60.0, 1.0)
+    let (home, y5) = draw_check(mut s, x, y4, width, "Goes home to sleep", "A house or nest pops up at the bottom left of the screen. Off, it sleeps where it is.", o.home)
+    let (opacity, y6) = draw_range(mut s, x, y5, width, "Visibility", "${std.f32.round(o.opacity * 100.0).to_u32()}%", "", o.opacity, 0.3, 1.0, 0.05)
+    let pointer = o.pointer
+    let after = y6
+    // Some Wayland desktops have no setting for this.
+    if !s.wayland || s.host != .Other {
+        let end = draw_label(s, x, y6, width, width, "Pointer", "", "The sticker arrow replaces the normal arrow. The small dot also stays a dot over text and links. Everything goes back to normal when you hide the character or quit.")
+        let (picked, tall) = draw_chips(mut s, x, end + 6.0, width, POINTER_NAMES, index_of(POINTERS, o.pointer))
+        if picked is .Some(i) { pointer = POINTERS[i] }
+        after = draw_rule(s, x, end + 6.0 + tall, width)
+    }
+    let (border, y7) = draw_check(mut s, x, after, width, "White sticker border", "Turn off for just the drawing.", o.border)
+    let (startup, y8) = draw_check(mut s, x, y7, width, "Start when you log in", "Opens quietly, without this window.", o.startup)
+    change(mut s, critters.settings.Settings { size, speed, gap, rest_after, home, opacity, border, startup, pointer, ..o })
+    let shortcut = !s.wayland || s.host is .Gnome | .Kde
+    let hint = if shortcut { "Shows or hides the character from anywhere. Closing this window keeps it running." } else { "Give the command \"cursor-critters toggle\" a key in your desktop's settings to show or hide the character from anywhere." }
+    let y9 = draw_rule(s, x, draw_label(s, x, y8, width, width, "Quick hide", if shortcut { "Ctrl + Alt + C" } else { "" }, hint), width)
+    let quit = "Quit Cursor Critters"
+    let w = s.canvas.text_width(.Link, quit)
+    if was_clicked(mut s, critters.ui.area(x - 6.0, y9 - 4.0, w + 12.0, 24.0)) { s.quit_all = true }
+    s.canvas.text(.Link, x, y9 + 14.0, 0xc62f45, quit)
+    y9 + 20.0
+}

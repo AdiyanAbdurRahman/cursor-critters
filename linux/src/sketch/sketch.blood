@@ -1,0 +1,19 @@
+/// Flat outlines, for things drawn without the 3D stage.
+namespace critters.sketch
+
+/// Distance to a closed outline, negative inside.
+pub fn distance(points: [math.Vec2], x: f32, y: f32) -> f32 {
+    let nearest: f32 = 1.0e9
+    let inside = false
+    let j = points.len() - 1
+    for i in 0..points.len() {
+        let (a, b) = (points[j], points[i])
+        let (ex, ey) = (b.x - a.x, b.y - a.y)
+        let t = std.f32.clamp(((x - a.x) * ex + (y - a.y) * ey) / std.f32.max(ex * ex + ey * ey, 1e-6), 0.0, 1.0)
+        let (dx, dy) = (x - a.x - ex * t, y - a.y - ey * t)
+        nearest = std.f32.min(nearest, dx * dx + dy * dy)
+        if (a.y > y) != (b.y > y) && x < ex * (y - a.y) / ey + a.x { inside = !inside }
+        j = i
+    }
+    if inside { -nearest.sqrt() } else { nearest.sqrt() }
+}

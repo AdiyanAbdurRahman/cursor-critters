@@ -1,0 +1,164 @@
+namespace critters.cursor
+
+/// The pointer themes from before ours; empty means the desktop's default.
+@derive(std.Json, Eq)
+priv struct Before {
+    /// The desktop's own setting.
+    desktop: str
+    /// What GTK programs read, where that is a separate setting.
+    gtk: str
+}
+
+/// Puts themed pointers on and takes them off again.
+pub struct Pointers {
+    priv host: critters.host.Host
+    /// In an X11 session, open windows can be reached one by one.
+    priv x11: bool
+    priv wearing: Option<str>
+    /// X11 pointers in use, by name.
+    priv loaded: Vec<(str, u64)>
+}
+
+/// Whether this desktop has a way to change the pointer.
+pub fn supported() -> bool needs { std.sys.Env } { critters.host.current() != .Other || std.sys.Env.var("WAYLAND_DISPLAY").is_none() }
+
+/// Also puts the usual pointer back if the last run ended abruptly.
+pub fn Pointers.new() -> Pointers needs { critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let host = critters.host.current()
+    let p = Pointers { host, x11: std.sys.Env.var("WAYLAND_DISPLAY").is_none(), wearing: .None, loaded: [] }
+    if read_before() is .Some(before) { put_back(p, before) }
+    p
+}
+
+priv fn before_file() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("XDG_STATE_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state"}/cursor-critters/pointer.json"
+}
+
+priv fn read_before() -> Option<Before> needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(before_file()) ?? return .None
+    let before = std.json.decode<Before>(text) ?? return .None
+    .Some(before)
+}
+
+/// Switches to a style in this color, or back to the usual pointer.
+pub fn Pointers.wear(mut p: Pointers, d: critters.display.Display, style: Style, color: u32) needs { critters.x11.Sys, critters.x11.Cursors, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // The choice may have been made on another desktop.
+    if style == .Normal || !supported() {
+        p.take_off(d)
+        return
+    }
+    let want: Option<str> = .Some(theme_name(style, color))
+    if p.wearing == want { return }
+    let before = read_before() ?? current(p.host)
+    try {
+        // Remembered first, so that a crash at any point can be mended.
+        let file = before_file()
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.write_text(file, std.json.encode(before))?
+        let name = write_theme(style, color, if before.desktop.is_empty() { "default" } else { before.desktop })?
+        // Windows first: the X11 library remembers the user's theme from its first use.
+        if p.x11 { wear_on_x11(mut p, d, style, name) }
+        choose(p.host, name, name)
+        tidy(name)
+        p.wearing = .Some(name)
+    } catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("cursor-critters: could not write $path") }
+}
+
+pub fn Pointers.take_off(mut p: Pointers, d: critters.display.Display) needs { critters.x11.Sys, critters.x11.Cursors, critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if p.wearing.is_none() { return }
+    p.wearing = .None
+    if p.x11 {
+        for (name, _) in p.loaded { d.replace_pointer(d.usual_pointer(name), name) }
+        d.set_root_pointer(d.usual_pointer("left_ptr"))
+        p.loaded = []
+        d.flush()
+    }
+    if read_before() is .Some(before) { put_back(p, before) }
+}
+
+priv fn put_back(p: Pointers, before: Before) needs { critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    choose(p.host, before.desktop, before.gtk)
+    let _ = std.sys.Fs.remove(before_file()) ?? ()
+    tidy("")
+}
+
+/// X11 programs load their own pointers by name and keep them, so they are replaced one by one.
+priv fn wear_on_x11(mut p: Pointers, d: critters.display.Display, style: Style, theme: str) needs { critters.x11.Sys, critters.x11.Cursors, std.sys.Env } {
+    let dir = "${icon_dir()}/$theme/cursors"
+    let names: Vec<str> = [n.clone() for n in ARROW_NAMES]
+    if style == .Dot { for n in OTHER_NAMES { names.push(n.clone()) } }
+    // Going from the dot to the arrow gives back everything but the arrow.
+    for (name, _) in p.loaded { if !names.contains(name) { d.replace_pointer(d.usual_pointer(name), name) } }
+    p.loaded = [(name.clone(), d.load_pointer("$dir/$name", name)) for name in names]
+    p.renew(d)
+}
+
+/// Programs opened since last time bring their own pointers; replaces those too.
+pub fn Pointers.renew(p: Pointers, d: critters.display.Display) needs { critters.x11.Sys, critters.x11.Cursors } {
+    if p.loaded.is_empty() { return }
+    for (name, cursor) in p.loaded { d.replace_pointer(cursor, name) }
+    d.set_root_pointer(p.loaded[0].1)
+}
+
+/// Runs a program and returns what it printed, or nothing if it failed.
+priv fn run(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = args.to_vec()
+    c.timeout_ns = 5_000_000_000
+    let out = std.sys.Process.run_status(c) ?? return .None
+    if out.status == .Code(0) { .Some(out.stdout.trim()) } else { .None }
+}
+
+/// The settings key each GTK desktop keeps its pointer theme in.
+priv fn schema(host: critters.host.Host) -> str {
+    match host {
+        .Cinnamon => "org.cinnamon.desktop.interface"
+        .Mate => "org.mate.peripherals-mouse"
+        .Gnome | .Kde | .Hyprland | .Sway | .Xfce | .Other => "org.gnome.desktop.interface"
+    }
+}
+
+priv fn read_setting(host: critters.host.Host) -> str needs { std.sys.Process } {
+    (run("gsettings", ["get", schema(host), "cursor-theme"]) ?? "").replace("'", "")
+}
+
+priv fn write_setting(host: critters.host.Host, theme: str) needs { std.sys.Process } {
+    let _ = if theme.is_empty() { run("gsettings", ["reset", schema(host), "cursor-theme"]) } else { run("gsettings", ["set", schema(host), "cursor-theme", theme.clone()]) }
+}
+
+priv fn current(host: critters.host.Host) -> Before needs { std.sys.Env, std.sys.Process } {
+    let desktop = match host {
+        .Gnome | .Cinnamon | .Mate => read_setting(host)
+        .Kde => run("kreadconfig6", ["--file", "kcminputrc", "--group", "Mouse", "--key", "cursorTheme", "--default", "breeze_cursors"]) ?? "breeze_cursors"
+        .Xfce => run("xfconf-query", ["-c", "xsettings", "-p", "/Gtk/CursorThemeName"]) ?? ""
+        // These two pass their theme on to the programs they start.
+        .Hyprland => std.sys.Env.var("HYPRCURSOR_THEME") ?? (std.sys.Env.var("XCURSOR_THEME") ?? "")
+        .Sway => std.sys.Env.var("XCURSOR_THEME") ?? ""
+        .Other => ""
+    }
+    let gtk = if host is .Hyprland | .Sway { read_setting(host) } else { "" }
+    Before { desktop: usual(desktop), gtk: usual(gtk) }
+}
+
+/// Never mistakes a pointer of ours for the usual one.
+priv fn usual(theme: str) -> str { if theme.starts_with(PREFIX) { "" } else { theme.clone() } }
+
+/// Tells the desktop which theme to use.
+priv fn choose(host: critters.host.Host, theme: str, gtk: str) needs { critters.posix.Sys, std.os.Libc, std.sys.Env, std.sys.Process } {
+    let named = if theme.is_empty() { "default" } else { theme.clone() }
+    let size = std.sys.Env.var("XCURSOR_SIZE") ?? "24"
+    match host {
+        .Gnome | .Cinnamon | .Mate => write_setting(host, theme)
+        .Kde => { let _ = run("plasma-apply-cursortheme", [named]) }
+        .Xfce => { let _ = run("xfconf-query", ["-c", "xsettings", "-p", "/Gtk/CursorThemeName", "-n", "-t", "string", "-s", named]) }
+        .Hyprland => {
+            let _ = critters.host.ask_hyprland(critters.host.hyprland_socket(), "setcursor $named $size")
+            write_setting(host, gtk)
+        }
+        .Sway => {
+            let _ = run("swaymsg", ["seat * xcursor_theme $named $size"])
+            write_setting(host, gtk)
+        }
+        .Other => {}
+    }
+}

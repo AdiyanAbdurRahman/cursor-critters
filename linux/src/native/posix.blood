@@ -1,0 +1,29 @@
+/// The few calls on raw descriptors the sockets and mice need.
+namespace critters.posix
+
+@repr(C) @derive(Copy) pub struct PollFd { pub fd: i32, pub events: i16 = 1, pub ready: i16 = 0 }
+
+pub extern service Sys {
+    fn poll(@ptr mut fds: [PollFd], n: u64, timeout_ms: i32) -> i32 = "poll";
+    fn accept(fd: i32, address: u64, length: u64, flags: i32) -> i32 = "accept4";
+    fn read(fd: i32, mut into: [u8]) -> i64 = "read";
+    fn send(fd: i32, bytes: [u8], flags: i32) -> i64 = "send";
+    fn close(fd: i32) -> i32 = "close";
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open";
+    fn user_id() -> u32 = "getuid";
+}
+
+/// Whether the device or program behind `fd` is gone.
+pub fn is_hung_up(fd: i32) -> bool needs { Sys } {
+    let fds: [PollFd; 1] = [PollFd { fd, events: 0 }]
+    let _ = Sys.poll(mut fds, 1, 0)
+    fds[0].ready & 0x38 != 0
+}
+
+pub fn pause(ms: i32) needs { Sys } { let _ = readable(-1, ms) }
+
+/// Whether `fd` has something to read within `wait_ms`.
+pub fn readable(fd: i32, wait_ms: i32) -> bool needs { Sys } {
+    let fds: [PollFd; 1] = [PollFd { fd }]
+    Sys.poll(mut fds, 1, wait_ms) > 0
+}

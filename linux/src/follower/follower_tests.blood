@@ -1,0 +1,58 @@
+namespace critters.follower
+
+const BED: Bed = Bed { x: 60.0, y: 1040.0, front: 1.45, lift: 0.1 }
+const FRAME: f32 = 0.016_666_7
+
+priv fn tuning(bed: Option<Bed>) -> Tuning { Tuning { scale: 29.0, gap: 0.2, speed: 1.0, rest_after: 3.0, bed } }
+priv fn at(x: f32, y: f32) -> Pointer { Pointer { x, y, down: false, clicked: false } }
+priv fn some_critter(kind: critters.species.Kind) -> critters.critter.Critter { critters.critter.Critter.new(kind, critters.species.default_look(kind), 7) }
+
+priv fn run(mut f: Follower, mut c: critters.critter.Critter, p: Pointer, seconds: f32, o: Tuning) {
+    for _ in 0..(seconds / FRAME).to_u64() {
+        let m = f.advance(FRAME, p, mut c, o)
+        c.update(FRAME, m.control)
+    }
+}
+
+test "it runs across the screen and stops beside the pointer" {
+    let f = Follower.new(100.0, 100.0)
+    let c = some_critter(.Cat)
+    run(mut f, mut c, at(1500.0, 800.0), 4.0, tuning(.None))
+    let gap = (1500.0 - f.x).hypot(800.0 - f.y)
+    assert gap > 20.0
+    assert gap < 80.0
+    assert c.mood.walk < 0.1
+}
+
+test "a click makes every character strike the spot once" {
+    for kind in critters.species.KINDS {
+        let f = Follower.new(500.0, 500.0)
+        let c = some_critter(kind)
+        run(mut f, mut c, at(540.0, 510.0), 1.0, tuning(.None))
+        let m = f.advance(FRAME, Pointer { down: true, clicked: true, ..at(540.0, 510.0) }, mut c, tuning(.None))
+        c.update(FRAME, m.control)
+        run(mut f, mut c, at(540.0, 510.0), 1.0, tuning(.None))
+        assert c.events.len() == 1
+    }
+}
+
+test "left alone, every character ends up asleep in its bed, and wakes when the pointer moves" {
+    for kind in critters.species.KINDS {
+        let f = Follower.new(900.0, 500.0)
+        let c = some_critter(kind)
+        run(mut f, mut c, at(940.0, 510.0), 25.0, tuning(.Some(BED)))
+        assert f.mode == .Asleep
+        assert (f.x - BED.x).hypot(f.y - BED.y) < 10.0
+        run(mut f, mut c, at(1200.0, 300.0), 4.0, tuning(.Some(BED)))
+        assert f.mode == .Follow
+        assert (f.x - 1200.0).hypot(f.y - 300.0) < 90.0
+    }
+}
+
+test "without a home it sleeps where it is" {
+    let f = Follower.new(900.0, 500.0)
+    let c = some_critter(.Duck)
+    run(mut f, mut c, at(940.0, 510.0), 25.0, tuning(.None))
+    assert f.mode == .Asleep
+    assert (f.x - 900.0).hypot(f.y - 500.0) < 60.0
+}

@@ -23,6 +23,32 @@ By contributing, you agree that your work is shared under the [MIT License](LICE
 | `src/main.js` | Windows, tray icon and settings |
 | `native/winmouse.c` | Mouse buttons and pointer swapping |
 
+## The Linux version
+
+`linux/` is a separate program in Blood that shares no code with the Windows one, so a new character or habit has to be added to both.
+
+| Folder in `linux/src` | What it does |
+|---|---|
+| `species` | Body shapes, colors, looks and homes |
+| `shape` | Turns body shapes into 3D models |
+| `critter` | Poses, animation and accessories |
+| `follower` | Chasing, resting, clicking, dragging and bedtime |
+| `stage` | Camera, shaders, drawing and small effects |
+| `display`, `native` | X11 windows, OpenGL and the C functions behind them |
+| `finder` | Where the pointer is, on each kind of desktop |
+| `mice` | Mouse buttons, where the desktop hides them |
+| `cursor` | The sticker arrow and small dot |
+| `host` | Which desktop this is |
+| `link` | Messages between the app, the studio, the command line and the GNOME extension |
+| `desktop` | The app: the character on the desktop |
+| `studio`, `ui` | The studio window |
+
+In `linux/`, run `blood test` for the tests and `blood run` to start it. To see every look, pose or home in one picture:
+
+    blood run critters.dev.sheet.main -- sheet.ppm looks
+
+`gnome-extension/` is JavaScript because GNOME loads nothing else. After changing it, log out and back in.
+
 ## Adding a character
 
 1. Add its body, bones, colors and looks to `SPECIES` in `src/lib/species.js`. Characters are described with simple blobs that get blended together, so there are no model files.

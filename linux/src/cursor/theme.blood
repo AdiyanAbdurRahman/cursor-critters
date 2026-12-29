@@ -1,0 +1,47 @@
+namespace critters.cursor
+
+/// The names programs know the ordinary arrow by.
+priv const ARROW_NAMES: [str; 5] = ["default", "left_ptr", "arrow", "top_left_arrow", "left-arrow"]
+
+/// Every other pointer: the standard names, then older ones that X11 programs still ask for.
+priv const OTHER_NAMES: [str; 74] = [
+    "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing",
+    "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out", "dnd-ask", "all-resize",
+    "hand", "hand1", "hand2", "pointing_hand", "openhand", "closedhand", "fleur", "size_all", "size_hor", "size_ver", "size_bdiag", "size_fdiag", "split_h", "split_v", "sb_h_double_arrow", "sb_v_double_arrow", "h_double_arrow", "v_double_arrow",
+    "left_side", "right_side", "top_side", "bottom_side", "top_left_corner", "top_right_corner", "bottom_left_corner", "bottom_right_corner", "xterm", "ibeam", "watch", "left_ptr_watch", "half-busy", "question_arrow", "whats_this", "cross", "tcross", "plus", "forbidden", "crossed_circle", "circle",
+]
+
+priv const PREFIX: str = "cursor-critters-"
+
+/// Programs notice a new pointer only by a new theme name, so the name carries the color.
+priv fn theme_name(style: Style, color: u32) -> str {
+    let hex = ""
+    for i in 0..6u32 { let digit = (color >> (20 - 4 * i) & 15).to_u8(); hex.push_byte(if digit < 10 { '0' + digit } else { 'a' + digit - 10 }) }
+    "$PREFIX${if style == .Dot { "dot" } else { "arrow" }}-$hex"
+}
+
+/// The one folder every desktop looks in, whatever `XDG_DATA_HOME` says.
+priv fn icon_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.icons" }
+
+/// Writes a theme and returns its name. What it doesn't draw comes from `base`.
+priv fn write_theme(style: Style, color: u32, base: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let name = theme_name(style, color)
+    let dir = "${icon_dir()}/$name"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all("$dir/cursors")?
+    // Every name is the same picture.
+    std.sys.Fs.write("$dir/cursors/${ARROW_NAMES[0]}", encode(style, color))?
+    for i in 1..ARROW_NAMES.len() { std.sys.Fs.symlink(ARROW_NAMES[0], "$dir/cursors/${ARROW_NAMES[i]}")? }
+    if style == .Dot { for other in OTHER_NAMES { std.sys.Fs.symlink(ARROW_NAMES[0], "$dir/cursors/$other")? } }
+    std.sys.write_text("$dir/index.theme", "[Icon Theme]\nName=Cursor Critters\nComment=Made by Cursor Critters, and deleted when it closes\nInherits=$base\n")?
+    name
+}
+
+/// Deletes themes of ours, except `keep`.
+priv fn tidy(keep: str) needs { std.sys.Env, std.sys.Fs } {
+    let dir = icon_dir()
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.starts_with(PREFIX) && e.name != keep { let _ = std.sys.Fs.remove_tree("$dir/${e.name}") ?? () }
+    }
+}

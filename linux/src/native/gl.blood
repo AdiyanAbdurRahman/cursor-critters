@@ -1,0 +1,152 @@
+/// EGL and OpenGL ES 3, as declared in their C headers.
+namespace critters.gl
+
+pub extern service Egl {
+    fn get_display(platform: u32, native: critters.x11.Display, @ptr attribs: Option<[i64]>) -> u64 = "eglGetPlatformDisplay";
+    fn initialize(d: u64, @ptr mut major: [i32], @ptr mut minor: [i32]) -> u32 = "eglInitialize";
+    fn bind_api(api: u32) -> u32 = "eglBindAPI";
+    fn choose_config(d: u64, @ptr attribs: [i32], @ptr mut configs: [u64], size: i32, @ptr mut n: [i32]) -> u32 = "eglChooseConfig";
+    fn config_attrib(d: u64, config: u64, name: i32, @ptr mut value: [i32]) -> u32 = "eglGetConfigAttrib";
+    fn create_context(d: u64, config: u64, share: u64, @ptr attribs: [i32]) -> u64 = "eglCreateContext";
+    fn create_surface(d: u64, config: u64, window: u64, @ptr attribs: Option<[i32]>) -> u64 = "eglCreateWindowSurface";
+    fn destroy_surface(d: u64, surface: u64) -> u32 = "eglDestroySurface";
+    fn make_current(d: u64, draw: u64, read: u64, context: u64) -> u32 = "eglMakeCurrent";
+    fn swap(d: u64, surface: u64) -> u32 = "eglSwapBuffers";
+    fn swap_interval(d: u64, interval: i32) -> u32 = "eglSwapInterval";
+}
+
+pub extern service Gl {
+    fn active_texture(unit: u32) = "glActiveTexture";
+    fn attach_shader(program: u32, shader: u32) = "glAttachShader";
+    fn bind_buffer(target: u32, buffer: u32) = "glBindBuffer";
+    fn bind_framebuffer(target: u32, fbo: u32) = "glBindFramebuffer";
+    fn bind_renderbuffer(target: u32, rb: u32) = "glBindRenderbuffer";
+    fn bind_texture(target: u32, texture: u32) = "glBindTexture";
+    fn bind_vertex_array(vao: u32) = "glBindVertexArray";
+    fn blend_func(src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) = "glBlendFuncSeparate";
+    fn blit(x0: i32, y0: i32, x1: i32, y1: i32, dx0: i32, dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32) = "glBlitFramebuffer";
+    fn buffer_floats(target: u32, size: i64, @ptr data: [f32], usage: u32) = "glBufferData";
+    fn buffer_indices(target: u32, size: i64, @ptr data: [u32], usage: u32) = "glBufferData";
+    fn clear(mask: u32) = "glClear";
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor";
+    fn compile_shader(shader: u32) = "glCompileShader";
+    fn create_program() -> u32 = "glCreateProgram";
+    fn create_shader(kind: u32) -> u32 = "glCreateShader";
+    fn cull_face(mode: u32) = "glCullFace";
+    fn delete_framebuffers(n: i32, @ptr names: [u32]) = "glDeleteFramebuffers";
+    fn delete_renderbuffers(n: i32, @ptr names: [u32]) = "glDeleteRenderbuffers";
+    fn delete_textures(n: i32, @ptr names: [u32]) = "glDeleteTextures";
+    fn depth_mask(on: u8) = "glDepthMask";
+    fn disable(cap: u32) = "glDisable";
+    fn draw_arrays(mode: u32, first: i32, count: i32) = "glDrawArrays";
+    fn draw_elements(mode: u32, count: i32, kind: u32, offset: u64) = "glDrawElements";
+    fn enable(cap: u32) = "glEnable";
+    fn enable_attribute(index: u32) = "glEnableVertexAttribArray";
+    fn framebuffer_renderbuffer(target: u32, attachment: u32, rb_target: u32, rb: u32) = "glFramebufferRenderbuffer";
+    fn framebuffer_texture(target: u32, attachment: u32, tex_target: u32, texture: u32, level: i32) = "glFramebufferTexture2D";
+    fn gen_buffers(n: i32, @ptr mut names: [u32]) = "glGenBuffers";
+    fn gen_framebuffers(n: i32, @ptr mut names: [u32]) = "glGenFramebuffers";
+    fn gen_renderbuffers(n: i32, @ptr mut names: [u32]) = "glGenRenderbuffers";
+    fn gen_textures(n: i32, @ptr mut names: [u32]) = "glGenTextures";
+    fn gen_vertex_arrays(n: i32, @ptr mut names: [u32]) = "glGenVertexArrays";
+    fn generate_mipmap(target: u32) = "glGenerateMipmap";
+    fn link_program(program: u32) = "glLinkProgram";
+    fn pixel_store(name: u32, value: i32) = "glPixelStorei";
+    fn program_log(program: u32, size: i32, @ptr mut length: [i32], @ptr mut text: [u8]) = "glGetProgramInfoLog";
+    fn program_value(program: u32, name: u32, @ptr mut value: [i32]) = "glGetProgramiv";
+    fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels";
+    fn renderbuffer_storage(target: u32, samples: i32, format: u32, w: i32, h: i32) = "glRenderbufferStorageMultisample";
+    fn scissor(x: i32, y: i32, w: i32, h: i32) = "glScissor";
+    fn shader_log(shader: u32, size: i32, @ptr mut length: [i32], @ptr mut text: [u8]) = "glGetShaderInfoLog";
+    fn shader_source(shader: u32, n: i32, @ptr text: [u64], @ptr lengths: Option<[i32]>) = "glShaderSource";
+    fn tex_image(target: u32, level: i32, format: i32, w: i32, h: i32, border: i32, layout: u32, kind: u32, @ptr data: Option<[u8]>) = "glTexImage2D";
+    fn tex_parameter(target: u32, name: u32, value: i32) = "glTexParameteri";
+    fn uniform1f(at: i32, x: f32) = "glUniform1f";
+    fn uniform2f(at: i32, x: f32, y: f32) = "glUniform2f";
+    fn uniform3f(at: i32, x: f32, y: f32, z: f32) = "glUniform3f";
+    fn uniform4f(at: i32, x: f32, y: f32, z: f32, w: f32) = "glUniform4f";
+    fn uniform_location(program: u32, name: std.ffi.CStr) -> i32 = "glGetUniformLocation";
+    fn uniform_matrix(at: i32, n: i32, transpose: u8, @ptr value: [math.Mat4]) = "glUniformMatrix4fv";
+    fn use_program(program: u32) = "glUseProgram";
+    fn vertex_attribute(index: u32, size: i32, kind: u32, normalized: u8, stride: i32, offset: u64) = "glVertexAttribPointer";
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport";
+}
+
+pub const TRIANGLES: u32 = 0x4
+pub const TRIANGLE_STRIP: u32 = 0x5
+pub const ONE: u32 = 1
+pub const SRC_ALPHA: u32 = 0x302
+pub const ONE_MINUS_SRC_ALPHA: u32 = 0x303
+pub const FRONT: u32 = 0x404
+pub const BACK: u32 = 0x405
+pub const CULL_FACE: u32 = 0xb44
+pub const DEPTH_TEST: u32 = 0xb71
+pub const BLEND: u32 = 0xbe2
+pub const SCISSOR_TEST: u32 = 0xc11
+pub const TEXTURE_2D: u32 = 0xde1
+pub const UNSIGNED_BYTE: u32 = 0x1401
+pub const UNSIGNED_INT: u32 = 0x1405
+pub const FLOAT: u32 = 0x1406
+pub const RGBA: u32 = 0x1908
+pub const RED: u32 = 0x1903
+pub const R8: u32 = 0x8229
+pub const RGBA8: u32 = 0x8058
+pub const DEPTH24: u32 = 0x81a6
+pub const NEAREST: u32 = 0x2600
+pub const LINEAR: u32 = 0x2601
+pub const LINEAR_MIPMAP_LINEAR: u32 = 0x2703
+pub const COLOR_BIT: u32 = 0x4000
+pub const DEPTH_BIT: u32 = 0x100
+pub const ARRAY_BUFFER: u32 = 0x8892
+pub const ELEMENT_BUFFER: u32 = 0x8893
+pub const STATIC_DRAW: u32 = 0x88e4
+pub const DYNAMIC_DRAW: u32 = 0x88e8
+pub const FRAMEBUFFER: u32 = 0x8d40
+pub const READ_FRAMEBUFFER: u32 = 0x8ca8
+pub const DRAW_FRAMEBUFFER: u32 = 0x8ca9
+pub const RENDERBUFFER: u32 = 0x8d41
+pub const COLOR_ATTACHMENT: u32 = 0x8ce0
+pub const DEPTH_ATTACHMENT: u32 = 0x8d00
+priv const LINK_STATUS: u32 = 0x8b82
+priv const VERTEX_SHADER: u32 = 0x8b31
+priv const FRAGMENT_SHADER: u32 = 0x8b30
+
+/// A linked program and where its uniforms live, in the order they were asked for.
+pub struct Program { pub id: u32, pub at: Vec<i32> }
+
+pub struct ShaderError { pub log: str }
+
+priv fn compile(program: u32, kind: u32, defines: str, body: str) needs { Gl, std.mem.Arena } {
+    let shader = Gl.create_shader(kind)
+    let text = std.ffi.CStr.from_str("#version 300 es\n${defines}precision highp float;\nprecision highp int;\n${body}") catch { std.Malformed { .. } => c"" }
+    Gl.shader_source(shader, 1, [text.as_ptr()], .None)
+    Gl.compile_shader(shader)
+    Gl.attach_shader(program, shader)
+}
+
+/// Compiles both shaders with `defines` in front, and looks up `uniforms`.
+pub fn Program.link(vertex: str, fragment: str, defines: str, uniforms: [str]) -> Program needs { Gl } fails { ShaderError } {
+    let id = Gl.create_program()
+    provide { std.mem.Arena } {
+        compile(id, VERTEX_SHADER, defines, vertex)
+        compile(id, FRAGMENT_SHADER, defines, fragment)
+        Gl.link_program(id)
+        let ok: [i32; 1] = [0]
+        Gl.program_value(id, LINK_STATUS, mut ok)
+        if ok[0] == 0 {
+            let log: Vec<u8> = Vec.filled(4096, 0)
+            let length: [i32; 1] = [0]
+            Gl.program_log(id, 4096, mut length, mut log)
+            fail ShaderError { log: std.text.from_utf8_lossy(log[0..length[0].to_u64()]) }
+        }
+        let at: Vec<i32> = [Gl.uniform_location(id, std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => c"" }) for name in uniforms]
+        Program { id, at }
+    }
+}
+
+/// Runs a `glGen*` call for one name.
+pub fn new_texture() -> u32 needs { Gl } { let n: [u32; 1] = [0]; Gl.gen_textures(1, mut n); n[0] }
+pub fn new_framebuffer() -> u32 needs { Gl } { let n: [u32; 1] = [0]; Gl.gen_framebuffers(1, mut n); n[0] }
+pub fn new_renderbuffer() -> u32 needs { Gl } { let n: [u32; 1] = [0]; Gl.gen_renderbuffers(1, mut n); n[0] }
+pub fn new_buffer() -> u32 needs { Gl } { let n: [u32; 1] = [0]; Gl.gen_buffers(1, mut n); n[0] }
+pub fn new_vertex_array() -> u32 needs { Gl } { let n: [u32; 1] = [0]; Gl.gen_vertex_arrays(1, mut n); n[0] }

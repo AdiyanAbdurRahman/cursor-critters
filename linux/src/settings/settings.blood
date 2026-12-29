@@ -1,0 +1,80 @@
+/// What the user chose, kept in `~/.config/cursor-critters/settings.json`.
+namespace critters.settings
+
+@derive(std.Json, Eq, Copy)
+pub struct Settings {
+    pub visible: bool = true
+    pub kind: critters.species.Kind = .Cat
+    pub cat: Option<critters.species.Look>
+    pub duck: Option<critters.species.Look>
+    pub chicken: Option<critters.species.Look>
+    /// Screen pixels per world unit; a character is about two units tall.
+    pub size: f32 = 29.0
+    pub speed: f32 = 1.0
+    pub gap: f32 = 0.2
+    pub rest_after: f32 = 8.0
+    pub opacity: f32 = 1.0
+    pub border: bool = true
+    pub home: bool = true
+    pub startup: bool = false
+    pub pointer: critters.cursor.Style = .Normal
+}
+
+pub fn Settings.new() -> Settings { Settings { cat: .None, duck: .None, chicken: .None } }
+
+pub fn Settings.look_of(s: Settings, kind: critters.species.Kind) -> critters.species.Look {
+    (match kind { .Cat => s.cat, .Duck => s.duck, .Chicken => s.chicken }) ?? critters.species.default_look(kind)
+}
+
+pub fn Settings.look(s: Settings) -> critters.species.Look { s.look_of(s.kind) }
+
+pub fn Settings.with_look(s: Settings, look: critters.species.Look) -> Settings {
+    match s.kind {
+        .Cat => Settings { cat: .Some(look), ..s }
+        .Duck => Settings { duck: .Some(look), ..s }
+        .Chicken => Settings { chicken: .Some(look), ..s }
+    }
+}
+
+/// Settings from text, with numbers a hand edit put out of range pulled back in.
+pub fn parse(text: str) -> Option<Settings> {
+    let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => return .None }
+    s.size = std.f32.clamp(s.size, 16.0, 80.0)
+    s.speed = std.f32.clamp(s.speed, 0.4, 1.8)
+    s.gap = std.f32.clamp(s.gap, 0.0, 2.0)
+    s.rest_after = std.f32.clamp(s.rest_after, 3.0, 60.0)
+    s.opacity = std.f32.clamp(s.opacity, 0.3, 1.0)
+    .Some(s)
+}
+
+pub fn Settings.to_text(s: Settings) -> str { std.json.encode(s) }
+
+priv fn config_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.config"
+}
+
+priv fn file() -> str needs { std.sys.Env } { "${config_dir()}/cursor-critters/settings.json" }
+
+/// The saved settings, or nothing on the first run.
+pub fn load() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file()) ?? return .None
+    parse(text)
+}
+
+pub fn save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${config_dir()}/cursor-critters")?
+    // Written beside the old file first, so a crash never leaves half a file.
+    std.sys.write_text("${file()}.new", std.json.format_pretty(s.to_text()) ?? s.to_text())?
+    std.sys.Fs.rename("${file()}.new", file())?
+}
+
+/// Opens quietly when you log in, or stops doing so.
+pub fn set_startup(on: bool, program: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${config_dir()}/autostart/cursor-critters.desktop"
+    if on {
+        std.sys.Fs.make_dir_all("${config_dir()}/autostart")?
+        std.sys.write_text(path, "[Desktop Entry]\nType=Application\nName=Cursor Critters\nExec=\"$program\" --hidden\nIcon=cursor-critters\nX-GNOME-Autostart-enabled=true\n")?
+    } else if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+    }
+}

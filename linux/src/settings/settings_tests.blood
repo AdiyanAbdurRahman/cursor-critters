@@ -1,0 +1,11 @@
+namespace critters.settings
+
+test "settings survive a save, and what is missing or out of range is mended" {
+    let mine = Settings { kind: .Duck, size: 41.0, ..Settings.new() }.with_look(critters.species.Look { hat: .Crown, a: 0x123456, ..critters.species.default_look(.Duck) })
+    assert parse(mine.to_text()) == .Some(mine)
+    let .Some(s) = parse("{\"size\": 900, \"kind\": \"chicken\", \"from_the_future\": [1]}") else { assert false; return }
+    assert s.size == 80.0
+    assert s.kind == .Chicken
+    assert s.look() == critters.species.default_look(.Chicken)
+    assert parse("not json").is_none()
+}

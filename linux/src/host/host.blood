@@ -1,0 +1,59 @@
+/// Which desktop this is.
+namespace critters.host
+
+@derive(Copy, Eq) pub enum Host { Gnome, Kde, Hyprland, Sway, Xfce, Cinnamon, Mate, Other }
+
+pub fn current() -> Host needs { std.sys.Env } {
+    if std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE").is_some() { return .Hyprland }
+    if std.sys.Env.var("SWAYSOCK").is_some() { return .Sway }
+    of_name(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "")
+}
+
+/// Reads `XDG_CURRENT_DESKTOP`, which may list several names.
+priv fn of_name(names: str) -> Host {
+    for name in names.split(":") {
+        match name {
+            "GNOME" => return .Gnome
+            "KDE" => return .Kde
+            "Hyprland" => return .Hyprland
+            "sway" => return .Sway
+            "XFCE" => return .Xfce
+            "X-Cinnamon" | "Cinnamon" => return .Cinnamon
+            "MATE" => return .Mate
+            _ => {}
+        }
+    }
+    .Other
+}
+
+pub fn hyprland_socket() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/hypr/${std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? ""}/.socket.sock"
+}
+
+/// Asks for windows of these classes to be shown as they are. Hyprland would blur what is behind them.
+pub fn leave_plain(classes: [str]) needs { critters.posix.Sys, std.os.Libc, std.sys.Env } {
+    if current() != .Hyprland { return }
+    for class in classes {
+        for (now, before) in [("no_blur", "noblur"), ("no_anim", "noanim"), ("no_shadow", "noshadow")] {
+            let answer = ask_hyprland(hyprland_socket(), "dispatch hl.dsp.window.set_prop({ window = 'class:^$class$$', prop = '$now', value = '1' })")
+            // Older versions take plain words instead.
+            if !answer.starts_with("ok") { let _ = ask_hyprland(hyprland_socket(), "dispatch setprop class:^$class$$ $before 1") }
+        }
+    }
+}
+
+/// Hyprland answers one question per connection.
+pub fn ask_hyprland(socket: str, question: str) -> str needs { critters.posix.Sys, std.os.Libc } {
+    let opened = std.os.unix_connect(socket) ?? return ""
+    let fd = std.os.into_raw(move opened)
+    let _ = critters.posix.Sys.send(fd, question, 0x4000)
+    let out = std.bytes.Bytes.new()
+    let chunk: Vec<u8> = Vec.filled(4096, 0)
+    while critters.posix.readable(fd, 200) {
+        let n = critters.posix.Sys.read(fd, mut chunk)
+        if n <= 0 { break }
+        out.push_bytes(chunk[0..n.to_u64()])
+    }
+    let _ = critters.posix.Sys.close(fd)
+    out.to_str() ?? ""
+}

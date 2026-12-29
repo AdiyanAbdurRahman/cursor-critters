@@ -27,7 +27,41 @@ The app isn't signed yet, so Windows may say "Windows protected your PC". Click 
 
 The app reads your pointer position and whether a mouse button is down, so the character can react. It doesn't read the keyboard, apart from its own shortcut, and has no accounts, analytics or network features.
 
-## Building
+## Linux
+
+There is a separate Linux version in [`linux/`](linux), written in [Blood](https://blood-lang.org), with the same characters, studio, habits and pointers.
+
+![The studio on Linux, and characters on GNOME, KDE and Hyprland](docs/linux.jpg)
+
+| Desktop | Follows you | Pointer styles | Ctrl + Alt + C |
+|---|---|---|---|
+| Any X11 session | Yes | Yes | Yes |
+| GNOME | Yes, with the extension that comes with it | Yes | Yes |
+| KDE Plasma | Yes | Yes | Yes |
+| Hyprland, Sway | Yes | Yes | Bind a key to `cursor-critters toggle` |
+| labwc, COSMIC | Yes | No | Bind a key to `cursor-critters toggle` |
+
+Other Wayland desktops work if they offer `ext-image-copy-capture`, which reports where the pointer is.
+
+You need Blood 0.0.25, Clang 16 or newer, and a few development packages:
+
+    # Fedora
+    sudo dnf install clang libX11-devel libXfixes-devel libXrandr-devel libXcursor-devel libglvnd-devel
+    # Debian and Ubuntu
+    sudo apt install clang libx11-dev libxfixes-dev libxrandr-dev libxcursor-dev libegl-dev libgles-dev
+
+Then build and install it for your user:
+
+    linux/install.sh
+
+On GNOME, log out and back in once. `linux/install.sh --uninstall` removes it.
+
+On Wayland desktops other than GNOME, characters see clicks only over X11 programs. To let them see every click, allow reading mice, but not keyboards:
+
+    sudo cp linux/70-cursor-critters.rules /etc/udev/rules.d/
+    sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
+
+## Building for Windows
 
 You need [Node.js](https://nodejs.org) 22 or newer.
 

@@ -1,0 +1,28 @@
+namespace critters.finder
+
+test "positions on scaled, turned and shifted screens land on the desktop" {
+    let plain = Screen { global: 0, output: 0, width: 1600, height: 900 }
+    assert on_desktop(plain, 800, 450) == .Some((800.0, 450.0))
+    // A 1200x1600 screen on its side at 2x, right of the first one.
+    let turned = Screen { width: 1200, height: 1600, sideways: true, x: 1600, across: 800, tall: 600, ..plain }
+    assert on_desktop(turned, 1600, 0) == .Some((2400.0, 0.0))
+    assert on_desktop(turned, 800, 600) == .Some((2000.0, 300.0))
+    assert on_desktop(Screen { width: 0, ..plain }, 5, 5).is_none()
+}
+
+test "a bus message reads back, also when it arrives in pieces" {
+    let whole = compose(7, Envelope { kind: CALL, to: ":1.5", path: "/critters", interface: "cursor.critters", member: "Pointer" }, [.Number(12), .Number(-3), .Number(1920)])
+    let b = Bus { fd: -1, inbox: std.bytes.Bytes.new(), serial: 0, name: "", lost: false }
+    b.inbox.push_bytes(whole[0..50])
+    assert next_letter(mut b).is_none()
+    b.inbox.push_bytes(whole[50..])
+    b.inbox.push_bytes(compose(8, Envelope { kind: RETURN, reply_to: 3, to: ":1.5" }, [.Text("hi")]))
+    let .Some(call) = next_letter(mut b) else { assert false; return }
+    assert call.member == "Pointer"
+    assert call.wants_reply
+    assert read_numbers(call.signature, call.body) == [12.0, -3.0, 1920.0]
+    let .Some(answer) = next_letter(mut b) else { assert false; return }
+    assert answer.reply_to == 3
+    assert read_text(answer.body, 0) == "hi"
+    assert !b.lost
+}

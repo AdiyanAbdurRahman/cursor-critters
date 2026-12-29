@@ -1,0 +1,238 @@
+/// Cursor positions from compositors that offer `ext-image-copy-capture`: Sway, labwc, Wayfire,
+/// COSMIC and others. It asks to follow the pointer on every screen and never takes a picture.
+///
+/// This speaks the Wayland wire protocol itself, because the few requests it needs are simpler than
+/// binding libwayland's tables.
+namespace critters.finder
+
+priv const DISPLAY_ID: u32 = 1
+priv const REGISTRY_ID: u32 = 2
+
+/// One screen: its size in pixels and its place on the desktop.
+@derive(Copy)
+priv struct Screen {
+    global: u32
+    output: u32
+    place: u32 = 0
+    cursor: u32 = 0
+    width: i32 = 0
+    height: i32 = 0
+    sideways: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    across: i32 = 0
+    tall: i32 = 0
+    inside: bool = false
+}
+
+pub struct Capture {
+    priv fd: i32
+    priv inbox: std.bytes.Bytes
+    priv next_id: u32
+    priv seat: u32
+    priv pointer: u32
+    priv places: u32
+    priv sources: u32
+    priv capture: u32
+    priv screens: Vec<Screen>
+    priv seen: Option<(f32, f32)>
+    priv lost: bool
+}
+
+/// Builds one request.
+priv struct Request { bytes: std.bytes.Bytes }
+
+priv fn request(object: u32, opcode: u32) -> Request {
+    let r = Request { bytes: std.bytes.Bytes.new() }
+    r.bytes.push_u32_le(object)
+    r.bytes.push_u32_le(opcode)
+    r
+}
+
+priv fn Request.uint(mut r: Request, v: u32) { r.bytes.push_u32_le(v) }
+
+priv fn Request.text(mut r: Request, s: str) {
+    r.bytes.push_u32_le(s.len().to_u32() + 1)
+    r.bytes.push_str(s)
+    r.bytes.push_byte(0)
+    while r.bytes.len() % 4 != 0 { r.bytes.push_byte(0) }
+}
+
+priv fn send(mut c: Capture, move r: Request) needs { critters.posix.Sys } {
+    let opcode = u32_at(r.bytes.view_of(), 4)
+    let size = r.bytes.len().to_u32()
+    r.bytes.put_u32_le(4, size << 16 | opcode)
+    if critters.posix.Sys.send(c.fd, r.bytes.view_of(), 0x4000) != size.to_i64() { c.lost = true }
+}
+
+priv fn new_id(mut c: Capture) -> u32 {
+    c.next_id += 1
+    c.next_id
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u32 {
+    if at + 4 > b.len() { return 0 }
+    b[at].to_u32() | b[at + 1].to_u32() << 8 | b[at + 2].to_u32() << 16 | b[at + 3].to_u32() << 24
+}
+priv fn i32_at(b: [u8], at: u64) -> i32 { u32_at(b, at).to_i32() }
+
+/// Connects, or answers nothing if this compositor can't say where the pointer is.
+priv fn open_capture(socket: str) -> Option<Capture> needs { critters.posix.Sys, std.os.Libc } {
+    let fd = std.os.unix_connect(socket) ?? return .None
+    let c = Capture { fd: std.os.into_raw(move fd), inbox: std.bytes.Bytes.new(), next_id: REGISTRY_ID, seat: 0, pointer: 0, places: 0, sources: 0, capture: 0, screens: [], seen: .None, lost: false }
+    let hello = request(DISPLAY_ID, 1)
+    hello.uint(REGISTRY_ID)
+    send(mut c, move hello)
+    // Two round trips: one lists what there is, the next describes it.
+    for _ in 0..2u64 {
+        let done = new_id(mut c)
+        let sync = request(DISPLAY_ID, 0)
+        sync.uint(done)
+        send(mut c, move sync)
+        while !c.lost && !read_capture(mut c, done, 1000) {}
+    }
+    if c.lost || c.capture == 0 || c.sources == 0 {
+        let _ = critters.posix.Sys.close(c.fd)
+        return .None
+    }
+    .Some(c)
+}
+
+/// Handles what the compositor sent; true once `callback` was among it.
+priv fn read_capture(mut c: Capture, callback: u32, wait_ms: i32) -> bool needs { critters.posix.Sys } {
+    if !critters.posix.readable(c.fd, wait_ms) {
+        if wait_ms > 0 { c.lost = true }
+        return false
+    }
+    let chunk: Vec<u8> = Vec.filled(4096, 0)
+    let n = critters.posix.Sys.read(c.fd, mut chunk)
+    if n <= 0 { c.lost = true; return false }
+    c.inbox.push_bytes(chunk[0..n.to_u64()])
+    let done = false
+    let used: u64 = 0
+    while c.inbox.len() - used >= 8 {
+        let object = u32_at(c.inbox.view_of(), used)
+        let head = u32_at(c.inbox.view_of(), used + 4)
+        let size = (head >> 16).to_u64()
+        if size < 8 { c.lost = true; return false }
+        if c.inbox.len() - used < size { break }
+        let body = c.inbox.view_range(used + 8, used + size).to_vec()
+        used += size
+        if object == callback && callback != 0 { done = true } else { on_event(mut c, object, head & 0xffff, body) }
+    }
+    c.inbox.consume(used)
+    done
+}
+
+priv fn on_event(mut c: Capture, object: u32, opcode: u32, body: [u8]) needs { critters.posix.Sys } {
+    if object == DISPLAY_ID {
+        if opcode == 0 { c.lost = true }
+        return
+    }
+    if object == REGISTRY_ID {
+        if opcode == 0 { on_global(mut c, body) } else {
+            let gone = u32_at(body, 0)
+            c.screens.retain({ s => s.global != gone })
+        }
+        return
+    }
+    if object == c.seat && opcode == 0 {
+        if u32_at(body, 0) & 1 != 0 && c.pointer == 0 {
+            c.pointer = new_id(mut c)
+            let r = request(c.seat, 0)
+            r.uint(c.pointer)
+            send(mut c, move r)
+            follow_screens(mut c)
+        }
+        return
+    }
+    for i in 0..c.screens.len() {
+        let s = c.screens[i]
+        if object == s.output {
+            if opcode == 0 { s.sideways = u32_at(body, body.len() - 4) & 1 == 1 }
+            if opcode == 1 && u32_at(body, 0) & 1 == 1 { s.width = i32_at(body, 4); s.height = i32_at(body, 8) }
+        } else if object == s.place {
+            if opcode == 0 { s.x = i32_at(body, 0); s.y = i32_at(body, 4) }
+            if opcode == 1 { s.across = i32_at(body, 0); s.tall = i32_at(body, 4) }
+        } else if object == s.cursor {
+            if opcode == 0 { s.inside = true }
+            if opcode == 1 { s.inside = false }
+            if opcode == 2 && s.inside && on_desktop(s, i32_at(body, 0), i32_at(body, 4)) is .Some(at) { c.seen = .Some(at) }
+        } else { continue }
+        c.screens[i] = s
+        break
+    }
+}
+
+priv fn on_global(mut c: Capture, body: [u8]) needs { critters.posix.Sys } {
+    let name = u32_at(body, 0)
+    let length = u32_at(body, 4).to_u64()
+    if length == 0 || 8 + length > body.len() { return }
+    let kind = std.bytes.to_str(body[8..7 + length]) ?? ""
+    let id = match kind {
+        "wl_seat" => if c.seat == 0 { c.seat = bind(mut c, name, kind); c.seat } else { 0 }
+        "zxdg_output_manager_v1" => { c.places = bind(mut c, name, kind); c.places }
+        "ext_output_image_capture_source_manager_v1" => { c.sources = bind(mut c, name, kind); c.sources }
+        "ext_image_copy_capture_manager_v1" => { c.capture = bind(mut c, name, kind); c.capture }
+        "wl_output" => { let output = bind(mut c, name, kind); c.screens.push(Screen { global: name, output }); output }
+        _ => 0
+    }
+    if id != 0 { follow_screens(mut c) }
+}
+
+/// Binds version 1, which has everything used here.
+priv fn bind(mut c: Capture, name: u32, kind: str) -> u32 needs { critters.posix.Sys } {
+    let id = new_id(mut c)
+    let r = request(REGISTRY_ID, 0)
+    r.uint(name)
+    r.text(kind)
+    r.uint(1)
+    r.uint(id)
+    send(mut c, move r)
+    id
+}
+
+/// Starts following the pointer on screens that aren't followed yet.
+priv fn follow_screens(mut c: Capture) needs { critters.posix.Sys } {
+    for i in 0..c.screens.len() {
+        let s = c.screens[i]
+        if s.place == 0 && c.places != 0 {
+            s.place = new_id(mut c)
+            let r = request(c.places, 1)
+            r.uint(s.place)
+            r.uint(s.output)
+            send(mut c, move r)
+        }
+        if s.cursor == 0 && c.sources != 0 && c.capture != 0 && c.pointer != 0 {
+            let source = new_id(mut c)
+            let r = request(c.sources, 0)
+            r.uint(source)
+            r.uint(s.output)
+            send(mut c, move r)
+            s.cursor = new_id(mut c)
+            let follow = request(c.capture, 1)
+            follow.uint(s.cursor)
+            follow.uint(source)
+            follow.uint(c.pointer)
+            send(mut c, move follow)
+        }
+        c.screens[i] = s
+    }
+}
+
+/// Turns a position in a screen's pixels into one on the desktop.
+priv fn on_desktop(s: Screen, x: i32, y: i32) -> Option<(f32, f32)> {
+    let (width, height) = if s.sideways { (s.height, s.width) } else { (s.width, s.height) }
+    if width <= 0 || height <= 0 { return .None }
+    // Without a logical size, one pixel is one unit.
+    let across = if s.across > 0 { s.across } else { width }
+    let tall = if s.tall > 0 { s.tall } else { height }
+    .Some((s.x.to_f32() + x.to_f32() * across.to_f32() / width.to_f32(), s.y.to_f32() + y.to_f32() * tall.to_f32() / height.to_f32()))
+}
+
+/// How wide the whole desktop is, in its own units.
+priv fn desktop_width(c: Capture) -> f32 {
+    let widest: i32 = 1
+    for s in c.screens { widest = std.num.max(widest, s.x + (if s.across > 0 { s.across } else if s.sideways { s.height } else { s.width })) }
+    widest.to_f32()
+}

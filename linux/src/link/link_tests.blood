@@ -1,0 +1,25 @@
+namespace critters.link
+
+test "every message reads back as it was written" {
+    let all: Vec<Message> = [
+        .Hello, .Pointer { x: 12.5, y: 900.0, down: true, width: 1920.0 }, .Toggle, .OpenStudio, .Quit,
+        .Choose(.Duck), .Settings("{\"size\": 29, \"home\": true}"), .AskPointer, .State { visible: false, kind: .Chicken }, .Density(1.5), .PointerFound(true), .Raise,
+    ]
+    for m in all { assert Message.parse(m.to_line()) == .Some(m.clone()) }
+}
+
+test "nonsense is ignored" {
+    for line in ["", "pointer", "pointer 1 2 0 0", "pointer a b c d", "choose Dragon", "state 1", "drop table"] {
+        assert Message.parse(line).is_none()
+    }
+}
+
+test "only one process at a time can be the app" {
+    let dir: str = provide { std.os.Libc } { std.os.temp_dir("/tmp", "critters")? }
+    provide { std.sys.SystemFs } {
+        let sockets = Sockets { app: "$dir/app.sock", shell: "" }
+        assert claim(sockets)
+        assert !claim(sockets)
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

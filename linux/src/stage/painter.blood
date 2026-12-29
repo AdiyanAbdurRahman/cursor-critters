@@ -1,0 +1,273 @@
+namespace critters.stage
+
+priv const BONES: u64 = 0
+priv const MODEL_VIEW: u64 = 1
+priv const PROJECTION: u64 = 2
+priv const INK_COLOR: u64 = 3
+priv const BOIL: u64 = 4
+priv const INK_WIDTH: u64 = 5
+priv const TOON_UNIFORMS: [str; 16] = ["uBones", "uModelView", "uProjection", "cInk", "uBoil", "cA", "cB", "cC", "cEye", "uPat", "uHC", "uHR", "uOpen", "uLook", "uHappy", "uMouth"]
+priv const INK_UNIFORMS: [str; 6] = ["uBones", "uModelView", "uProjection", "cInk", "uBoil", "uW"]
+
+@derive(Copy) priv struct GpuMesh { vao: u32, count: i32 }
+
+/// Where to draw: a square of `size` pixels at (x, y) from the bottom left of `framebuffer`.
+@derive(Copy) pub struct Target { pub framebuffer: u32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub size: i32 }
+
+/// Owns the shaders, meshes and textures. One per GL context.
+pub struct Painter {
+    priv toon: Vec<Option<critters.gl.Program>>
+    priv ink: critters.gl.Program
+    priv shadow: critters.gl.Program
+    priv sprite: critters.gl.Program
+    priv composite: critters.gl.Program
+    priv meshes: Map<str, GpuMesh>
+    priv textures: Vec<u32>
+    priv homes: Vec<critters.species.Home>
+    priv blank: u32
+    priv size: i32
+    priv drawing: u32
+    priv drawing_color: u32
+    priv drawing_depth: u32
+    priv resolved: u32
+    priv picture: u32
+}
+
+pub fn Painter.new() -> Painter needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    let textures: Vec<u32> = [image_texture(sprite_image(kind), 128) for kind in [SpriteKind.Star, .Heart, .Zed, .Puff, .Straw]]
+    Painter {
+        toon: [.None for _ in 0..10u64]
+        ink: critters.gl.Program.link(TOON_VERTEX, INK_FRAGMENT, "#define OUTLINE\n", INK_UNIFORMS)?
+        shadow: critters.gl.Program.link(QUAD_VERTEX, SHADOW_FRAGMENT, "", ["uMatrix", "uAlpha"])?
+        sprite: critters.gl.Program.link(QUAD_VERTEX, SPRITE_FRAGMENT, "", ["uMatrix"])?
+        composite: critters.gl.Program.link(COMPOSITE_VERTEX, COMPOSITE_FRAGMENT, "", ["uPx", "uR", "uBorder", "uAlpha", "uSolid"])?
+        meshes: Map.new(), textures, homes: [critters.species.home(kind) for kind in critters.species.KINDS]
+        blank: critters.gl.new_vertex_array()
+        size: 0, drawing: critters.gl.new_framebuffer(), drawing_color: critters.gl.new_renderbuffer(), drawing_depth: critters.gl.new_renderbuffer()
+        resolved: critters.gl.new_framebuffer(), picture: critters.gl.new_texture()
+    }
+}
+
+priv fn sprite_index(kind: SpriteKind) -> u64 { match kind { .Star => 0, .Heart => 1, .Zed => 2, .Puff => 3, .Straw => 4 } }
+
+priv fn image_texture(pixels: [u8], size: i32) -> u32 needs { critters.gl.Gl } {
+    let id = critters.gl.new_texture()
+    critters.gl.Gl.bind_texture(critters.gl.TEXTURE_2D, id)
+    critters.gl.Gl.tex_image(critters.gl.TEXTURE_2D, 0, critters.gl.RGBA8.to_i32(), size, size, 0, critters.gl.RGBA, critters.gl.UNSIGNED_BYTE, .Some(pixels))
+    critters.gl.Gl.generate_mipmap(critters.gl.TEXTURE_2D)
+    critters.gl.Gl.tex_parameter(critters.gl.TEXTURE_2D, 0x2801, critters.gl.LINEAR_MIPMAP_LINEAR.to_i32())
+    id
+}
+
+priv fn upload(m: critters.shape.Mesh) -> GpuMesh needs { critters.gl.Gl } {
+    let vao = critters.gl.new_vertex_array()
+    critters.gl.Gl.bind_vertex_array(vao)
+    critters.gl.Gl.bind_buffer(critters.gl.ARRAY_BUFFER, critters.gl.new_buffer())
+    critters.gl.Gl.buffer_floats(critters.gl.ARRAY_BUFFER, (m.vertices.len() * 4).to_i64(), m.vertices, critters.gl.STATIC_DRAW)
+    critters.gl.Gl.bind_buffer(critters.gl.ELEMENT_BUFFER, critters.gl.new_buffer())
+    critters.gl.Gl.buffer_indices(critters.gl.ELEMENT_BUFFER, (m.indices.len() * 4).to_i64(), m.indices, critters.gl.STATIC_DRAW)
+    let offset: u64 = 0
+    for (i, size) in [(0u32, 3i32), (1, 3), (2, 4), (3, 4), (4, 4)] {
+        critters.gl.Gl.enable_attribute(i)
+        critters.gl.Gl.vertex_attribute(i, size, critters.gl.FLOAT, 0, (critters.shape.STRIDE * 4).to_i32(), offset)
+        offset += size.to_u64() * 4
+    }
+    GpuMesh { vao, count: m.indices.len().to_i32() }
+}
+
+/// Makes the offscreen picture `size` pixels wide.
+priv fn Painter.resize(mut p: Painter, size: i32) needs { critters.gl.Gl } {
+    if p.size == size { return }
+    p.size = size
+    critters.gl.Gl.bind_framebuffer(critters.gl.FRAMEBUFFER, p.drawing)
+    for (buffer, format, slot) in [(p.drawing_color, critters.gl.RGBA8, critters.gl.COLOR_ATTACHMENT), (p.drawing_depth, critters.gl.DEPTH24, critters.gl.DEPTH_ATTACHMENT)] {
+        critters.gl.Gl.bind_renderbuffer(critters.gl.RENDERBUFFER, buffer)
+        critters.gl.Gl.renderbuffer_storage(critters.gl.RENDERBUFFER, 4, format, size, size)
+        critters.gl.Gl.framebuffer_renderbuffer(critters.gl.FRAMEBUFFER, slot, critters.gl.RENDERBUFFER, buffer)
+    }
+    critters.gl.Gl.bind_texture(critters.gl.TEXTURE_2D, p.picture)
+    critters.gl.Gl.tex_image(critters.gl.TEXTURE_2D, 0, critters.gl.RGBA8.to_i32(), size, size, 0, critters.gl.RGBA, critters.gl.UNSIGNED_BYTE, .None)
+    for (name, value) in [(0x2801u32, critters.gl.LINEAR), (0x2800, critters.gl.LINEAR), (0x2802, 0x812f), (0x2803, 0x812f)] { critters.gl.Gl.tex_parameter(critters.gl.TEXTURE_2D, name, value.to_i32()) }
+    critters.gl.Gl.bind_framebuffer(critters.gl.FRAMEBUFFER, p.resolved)
+    critters.gl.Gl.framebuffer_texture(critters.gl.FRAMEBUFFER, critters.gl.COLOR_ATTACHMENT, critters.gl.TEXTURE_2D, p.picture, 0)
+}
+
+/// Draws over what is already in `target`. Without a character, only the home shows.
+pub fn Painter.draw(mut p: Painter, s: Stage, c: Option<view critters.critter.Critter>, target: Target) needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    // Small pictures are drawn bigger and scaled down, for smooth lines.
+    let detail: f32 = if target.size < 420 { 2.0 } else if target.size < 800 { 1.5 } else { 1.0 }
+    let size = std.f32.round(target.size.to_f32() * detail).to_i32()
+    p.resize(size)
+    let camera = view_matrix(s)
+    let lens = projection(s, target.size.to_f32())
+    critters.gl.Gl.bind_framebuffer(critters.gl.FRAMEBUFFER, p.drawing)
+    critters.gl.Gl.viewport(0, 0, size, size)
+    critters.gl.Gl.disable(critters.gl.BLEND)
+    critters.gl.Gl.disable(critters.gl.SCISSOR_TEST)
+    critters.gl.Gl.enable(critters.gl.DEPTH_TEST)
+    critters.gl.Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+    critters.gl.Gl.clear(critters.gl.COLOR_BIT | critters.gl.DEPTH_BIT)
+    let bold = boldness(s)
+    if s.home is .Some(h) { p.draw_home(h, camera, lens)? }
+    if c is .Some(who) {
+        let model_view = camera.mul(math.Mat4.from_quat(math.Quat.from_rotation_y(s.heading)))
+        for piece in who.pieces { p.draw_piece(piece, who, model_view, lens, bold)? }
+        p.draw_sprites(s, camera, lens)
+    }
+    critters.gl.Gl.bind_framebuffer(critters.gl.READ_FRAMEBUFFER, p.drawing)
+    critters.gl.Gl.bind_framebuffer(critters.gl.DRAW_FRAMEBUFFER, p.resolved)
+    critters.gl.Gl.blit(0, 0, size, size, 0, 0, size, size, critters.gl.COLOR_BIT, critters.gl.NEAREST)
+
+    critters.gl.Gl.bind_framebuffer(critters.gl.FRAMEBUFFER, target.framebuffer)
+    critters.gl.Gl.viewport(target.x, target.y, target.size, target.size)
+    let margin = (target.size.to_f32() * (1.0 - s.crop) * 0.5).to_i32()
+    critters.gl.Gl.enable(critters.gl.SCISSOR_TEST)
+    critters.gl.Gl.scissor(target.x + margin, target.y + margin, target.size - 2 * margin, target.size - 2 * margin)
+    critters.gl.Gl.disable(critters.gl.DEPTH_TEST)
+    critters.gl.Gl.disable(critters.gl.CULL_FACE)
+    critters.gl.Gl.enable(critters.gl.BLEND)
+    critters.gl.Gl.blend_func(critters.gl.ONE, critters.gl.ONE_MINUS_SRC_ALPHA, critters.gl.ONE, critters.gl.ONE_MINUS_SRC_ALPHA)
+    critters.gl.Gl.bind_vertex_array(p.blank)
+    let floor = lens.mul(camera)
+    if !s.solid && c.is_some() && s.shadow is .Some(shade) { p.draw_shadow(floor, shade, s.opacity) }
+    if !s.solid && s.home is .Some(h) {
+        p.draw_shadow(floor, Shadow { at: math.Vec3.new(h.x + 0.08, 0.0, h.z - 0.05), heading: 0.0, width: 1.62 * h.scale, depth: 1.5 * h.scale, alpha: 0.34 }, s.opacity)
+    }
+    critters.gl.Gl.use_program(p.composite.id)
+    critters.gl.Gl.active_texture(0x84c0)
+    critters.gl.Gl.bind_texture(critters.gl.TEXTURE_2D, p.picture)
+    critters.gl.Gl.uniform2f(p.composite.at[0], 1.0 / size.to_f32(), 1.0 / size.to_f32())
+    critters.gl.Gl.uniform1f(p.composite.at[1], size.to_f32() / s.view * 0.075 * bold)
+    critters.gl.Gl.uniform1f(p.composite.at[2], if s.border { 1.0 } else { 0.0 })
+    critters.gl.Gl.uniform1f(p.composite.at[3], s.opacity)
+    critters.gl.Gl.uniform1f(p.composite.at[4], if s.solid { 1.0 } else { 0.0 })
+    critters.gl.Gl.draw_arrays(critters.gl.TRIANGLE_STRIP, 0, 4)
+    critters.gl.Gl.disable(critters.gl.SCISSOR_TEST)
+}
+
+priv fn Painter.draw_shadow(p: Painter, floor: math.Mat4, s: Shadow, opacity: f32) needs { critters.gl.Gl } {
+    let flat = math.Quat.from_rotation_y(s.heading).mul(math.Quat.from_rotation_x(-std.f32.HALF_PI))
+    critters.gl.Gl.use_program(p.shadow.id)
+    critters.gl.Gl.uniform_matrix(p.shadow.at[0], 1, 0, [floor.mul(math.Mat4.from_scale_rotation_translation(math.Vec3.new(s.width, s.depth, 1.0), flat, s.at))])
+    critters.gl.Gl.uniform1f(p.shadow.at[1], s.alpha * opacity)
+    critters.gl.Gl.draw_arrays(critters.gl.TRIANGLE_STRIP, 0, 4)
+}
+
+priv fn Painter.draw_sprites(p: Painter, s: Stage, camera: math.Mat4, lens: math.Mat4) needs { critters.gl.Gl } {
+    critters.gl.Gl.bind_vertex_array(p.blank)
+    critters.gl.Gl.use_program(p.sprite.id)
+    critters.gl.Gl.active_texture(0x84c0)
+    critters.gl.Gl.disable(critters.gl.CULL_FACE)
+    critters.gl.Gl.enable(critters.gl.BLEND)
+    critters.gl.Gl.blend_func(critters.gl.SRC_ALPHA, critters.gl.ONE_MINUS_SRC_ALPHA, critters.gl.ONE, critters.gl.ONE_MINUS_SRC_ALPHA)
+    for q in s.sprites {
+        let (size, angle) = sprite_shape(q)
+        // Sprites always face the camera, so they only need its position in view space.
+        let at = camera.transform_point3(q.at)
+        if q.solid { critters.gl.Gl.enable(critters.gl.DEPTH_TEST) } else { critters.gl.Gl.disable(critters.gl.DEPTH_TEST) }
+        critters.gl.Gl.bind_texture(critters.gl.TEXTURE_2D, p.textures[sprite_index(q.kind)])
+        critters.gl.Gl.uniform_matrix(p.sprite.at[0], 1, 0, [lens.mul(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size * 0.5), math.Quat.from_rotation_z(angle), at))])
+        critters.gl.Gl.draw_arrays(critters.gl.TRIANGLE_STRIP, 0, 4)
+    }
+}
+
+/// Everything the toon shader needs about one mesh.
+priv struct Coat {
+    paint: critters.species.Paint
+    a: u32
+    b: u32
+    c: u32
+    eye: u32
+    pattern: f32
+    head_at: math.Vec3
+    head_size: math.Vec3
+    face: critters.critter.Face
+}
+
+priv fn set_color(at: i32, color: u32) needs { critters.gl.Gl } {
+    critters.gl.Gl.uniform3f(at, ((color >> 16) & 255).to_f32() / 255.0, ((color >> 8) & 255).to_f32() / 255.0, (color & 255).to_f32() / 255.0)
+}
+
+priv fn Painter.draw_piece(mut p: Painter, piece: critters.critter.Piece, who: critters.critter.Critter, model_view: math.Mat4, lens: math.Mat4, bold: f32) needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    if !p.meshes.contains_str(piece.key) { p.meshes.insert(piece.key.clone(), upload(piece.mesh())) }
+    let mesh = p.meshes.get_cloned(piece.key) ?? GpuMesh { vao: 0, count: 0 }
+    let one: [math.Mat4; 1] = [who.matrix(piece.mount)]
+    let bones: [math.Mat4] = if piece.mount is .Skinned { who.skin } else { one }
+    if piece.outline == .None {
+        p.draw_ink(mesh, bones, model_view, lens, who.face.boil, 0.0)
+        return
+    }
+    let coat = Coat { paint: piece.paint, a: piece.a, b: piece.b, c: piece.c, eye: piece.eye, pattern: piece.pattern, head_at: who.body.head_at, head_size: who.body.head_size, face: who.face }
+    p.draw_coat(mesh, coat, bones, model_view, lens)?
+    p.draw_ink(mesh, bones, model_view, lens, who.face.boil, (if piece.outline == .Thick { 0.032 } else { 0.022 }) * bold)
+}
+
+priv fn Painter.draw_home(mut p: Painter, h: HomeView, camera: math.Mat4, lens: math.Mat4) needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    let place = camera.mul(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(h.scale), math.Quat.IDENTITY, math.Vec3.new(h.x, 0.0, h.z)))
+    let still: [math.Mat4; 1] = [math.Mat4.IDENTITY]
+    let who = h.kind.index()
+    for i in 0..p.homes[who].blocks.len() {
+        let key = "home-$who-$i"
+        if !p.meshes.contains_str(key) {
+            let mesh = critters.shape.mesh(p.homes[who].blocks[i].parts, p.homes[who].blocks[i].cell, 0)
+            p.meshes.insert(key.clone(), upload(mesh))
+        }
+        let mesh = p.meshes.get_cloned(key) ?? GpuMesh { vao: 0, count: 0 }
+        let coat = {
+            let b = p.homes[who].blocks[i]
+            Coat { paint: b.paint, a: b.a, b: b.b, c: 0xffffff, eye: 0xffffff, pattern: 1.0, head_at: math.Vec3.ZERO, head_size: math.Vec3.ONE, face: critters.critter.Face {} }
+        }
+        p.draw_coat(mesh, coat, still, place, lens)?
+        p.draw_ink(mesh, still, place, lens, 0.0, 0.034)
+    }
+}
+
+priv fn Painter.draw_coat(mut p: Painter, mesh: GpuMesh, coat: Coat, bones: [math.Mat4], model_view: math.Mat4, lens: math.Mat4) needs { critters.gl.Gl } fails { critters.gl.ShaderError } {
+    let kind = coat.paint.index()
+    if p.toon[kind].is_none() { p.toon[kind] = .Some(critters.gl.Program.link(TOON_VERTEX, TOON_FRAGMENT, "#define KIND $kind\n", TOON_UNIFORMS)?) }
+    let .Some(program) = p.toon[kind] else { return }
+    let at = program.at
+    critters.gl.Gl.use_program(program.id)
+    set_pose(at, bones, model_view, lens, coat.face.boil)
+    set_color(at[5], coat.a)
+    set_color(at[6], coat.b)
+    set_color(at[7], coat.c)
+    set_color(at[8], coat.eye)
+    critters.gl.Gl.uniform1f(at[9], coat.pattern)
+    critters.gl.Gl.uniform3f(at[10], coat.head_at.x, coat.head_at.y, coat.head_at.z)
+    critters.gl.Gl.uniform3f(at[11], coat.head_size.x, coat.head_size.y, coat.head_size.z)
+    critters.gl.Gl.uniform1f(at[12], coat.face.open)
+    critters.gl.Gl.uniform2f(at[13], coat.face.look_x, coat.face.look_y)
+    critters.gl.Gl.uniform1f(at[14], if coat.face.happy { 1.0 } else { 0.0 })
+    critters.gl.Gl.uniform1f(at[15], coat.face.mouth)
+    critters.gl.Gl.enable(critters.gl.CULL_FACE)
+    critters.gl.Gl.cull_face(critters.gl.BACK)
+    draw_mesh(mesh)
+}
+
+/// The outline: the same mesh, swollen by `width` and seen from inside. Width 0 draws it as plain ink.
+priv fn Painter.draw_ink(p: Painter, mesh: GpuMesh, bones: [math.Mat4], model_view: math.Mat4, lens: math.Mat4, boil: f32, width: f32) needs { critters.gl.Gl } {
+    critters.gl.Gl.use_program(p.ink.id)
+    set_pose(p.ink.at, bones, model_view, lens, boil)
+    critters.gl.Gl.uniform1f(p.ink.at[INK_WIDTH], width)
+    if width > 0.0 {
+        critters.gl.Gl.enable(critters.gl.CULL_FACE)
+        critters.gl.Gl.cull_face(critters.gl.FRONT)
+    } else {
+        critters.gl.Gl.disable(critters.gl.CULL_FACE)
+    }
+    draw_mesh(mesh)
+}
+
+priv fn set_pose(at: [i32], bones: [math.Mat4], model_view: math.Mat4, lens: math.Mat4, boil: f32) needs { critters.gl.Gl } {
+    critters.gl.Gl.uniform_matrix(at[BONES], bones.len().to_i32(), 0, bones)
+    critters.gl.Gl.uniform_matrix(at[MODEL_VIEW], 1, 0, [model_view])
+    critters.gl.Gl.uniform_matrix(at[PROJECTION], 1, 0, [lens])
+    set_color(at[INK_COLOR], critters.species.INK)
+    critters.gl.Gl.uniform1f(at[BOIL], boil)
+}
+
+priv fn draw_mesh(m: GpuMesh) needs { critters.gl.Gl } {
+    critters.gl.Gl.bind_vertex_array(m.vao)
+    critters.gl.Gl.draw_elements(critters.gl.TRIANGLES, m.count, critters.gl.UNSIGNED_INT, 0)
+}

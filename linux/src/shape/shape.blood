@@ -1,0 +1,357 @@
+/// Soft shapes: a body is a list of blended blobs, turned into a mesh with surface nets.
+namespace critters.shape
+
+/// Body areas the coat patterns treat differently.
+@derive(Copy) pub enum Area { Plain, Head, Ear, Leg }
+
+@derive(Copy)
+pub enum Form {
+    Ellipsoid { at: math.Vec3, r: math.Vec3 }
+    Capsule { a: math.Vec3, b: math.Vec3, ra: f32, rb: f32 }
+    Torus { at: math.Vec3, major: f32, minor: f32, stretch: math.Vec3 }
+    Slab { at: math.Vec3, half: math.Vec3, round: f32 }
+    /// A house-shaped block standing on y = 0.
+    Gable { at: math.Vec3, half_width: f32, apex: f32, slope: f32, depth: f32 }
+}
+
+@derive(Copy)
+pub struct Part {
+    pub form: Form
+    /// XYZ Euler angles in radians.
+    pub tilt: math.Vec3 = math.Vec3.ZERO
+    /// How far it melts into the parts before it.
+    pub blend: f32 = 0.08
+    /// Cut this shape out instead of adding it.
+    pub carve: bool = false
+    pub bone: u64 = 0
+    pub area: Area = .Plain
+    /// Where along the tail it starts and ends; both 0 when it isn't tail.
+    pub tail_from: f32 = 0.0
+    pub tail_to: f32 = 0.0
+    /// How softly its bone's pull fades out.
+    pub soft: f32 = 0.055
+}
+
+pub fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+pub fn ball(at: math.Vec3, r: math.Vec3, blend: f32) -> Part {
+    Part { form: .Ellipsoid { at, r }, blend }
+}
+
+pub fn capsule(a: math.Vec3, b: math.Vec3, ra: f32, rb: f32, blend: f32) -> Part {
+    Part { form: .Capsule { a, b, ra, rb }, blend }
+}
+
+pub fn ring(at: math.Vec3, major: f32, minor: f32, stretch: math.Vec3, blend: f32) -> Part {
+    Part { form: .Torus { at, major, minor, stretch }, blend }
+}
+
+/// Floats per vertex: position 3, normal 3, region 4 (head, tail, ear, leg), bone 4, weight 4.
+pub const STRIDE: u64 = 18
+
+pub struct Mesh {
+    pub vertices: Vec<f32>
+    pub indices: Vec<u32>
+}
+
+pub fn Mesh.vertex_count(m: Mesh) -> u64 { m.vertices.len() / STRIDE }
+
+@derive(Copy)
+priv struct Blob {
+    part: Part
+    turned: bool
+    x: math.Vec3
+    y: math.Vec3
+    z: math.Vec3
+}
+
+/// Distance to a part, and how far along it (0..1) for capsules.
+@derive(Copy)
+priv struct Near { d: f32, along: f32 }
+
+priv fn prepare(p: Part) -> Blob {
+    let q = math.Quat.from_euler(.Xyz, p.tilt.x, p.tilt.y, p.tilt.z)
+    Blob {
+        part: p
+        turned: p.tilt.length_sq() > 0.0
+        x: q.mul_vec3(math.Vec3.X)
+        y: q.mul_vec3(math.Vec3.Y)
+        z: q.mul_vec3(math.Vec3.Z)
+    }
+}
+
+priv fn into_local(b: Blob, at: math.Vec3, p: math.Vec3) -> math.Vec3 {
+    let q = p.sub(at)
+    if b.turned { v(b.x.dot(q), b.y.dot(q), b.z.dot(q)) } else { q }
+}
+
+priv fn smooth_max(a: f32, b: f32) -> f32 {
+    let k: f32 = 0.07
+    let h = std.f32.max(k - (a - b).abs(), 0.0) / k
+    std.f32.max(a, b) + h * h * k / 4.0
+}
+
+priv fn near(b: Blob, p: math.Vec3) -> Near {
+    match b.part.form {
+        .Capsule { a, b: end, ra, rb } => {
+            let d = end.sub(a)
+            let q = p.sub(a)
+            let h = std.f32.clamp(q.dot(d) / std.f32.max(d.length_sq(), 1e-6), 0.0, 1.0)
+            Near { d: q.sub(d.scale(h)).length_sq().sqrt() - (ra + (rb - ra) * h), along: h }
+        }
+        .Ellipsoid { at, r } => {
+            let q = into_local(b, at, p)
+            let k0 = q.div(r).length_sq().sqrt()
+            let k1 = q.div(r.mul(r)).length_sq().sqrt()
+            let d = if k1 < 1e-6 { -std.f32.min(r.x, std.f32.min(r.y, r.z)) } else { k0 * (k0 - 1.0) / k1 }
+            Near { d, along: 0.0 }
+        }
+        .Torus { at, major, minor, stretch } => {
+            let q = into_local(b, at, p)
+            let x = q.x / stretch.x
+            let z = q.z / stretch.z
+            let y = q.y / stretch.y
+            let r = (x * x + z * z).sqrt() - major
+            Near { d: (r * r + y * y).sqrt() - minor, along: 0.0 }
+        }
+        .Slab { at, half, round } => {
+            let q = into_local(b, at, p).abs().sub(half).add(math.Vec3.splat(round))
+            let outside = q.max(math.Vec3.ZERO).length_sq().sqrt()
+            let inside = std.f32.min(std.f32.max(q.x, std.f32.max(q.y, q.z)), 0.0)
+            Near { d: outside + inside - round, along: 0.0 }
+        }
+        .Gable { at, half_width, apex, slope, depth } => {
+            let q = p.sub(at)
+            let x = q.x.abs()
+            let roof = x * slope.sin() + (q.y - apex) * slope.cos()
+            Near { d: smooth_max(smooth_max(x - half_width, roof), smooth_max(-q.y, q.z.abs() - depth)), along: 0.0 }
+        }
+    }
+}
+
+priv fn field(blobs: [Blob], p: math.Vec3) -> f32 {
+    let d: f32 = 1000.0
+    for b in blobs {
+        let e = near(b, p).d
+        if b.part.carve {
+            d = std.f32.max(d, -e)
+        } else {
+            let k = b.part.blend
+            let h = std.f32.max(k - (d - e).abs(), 0.0) / k
+            d = std.f32.min(d, e) - h * h * h * k / 6.0
+        }
+    }
+    d
+}
+
+priv fn bounds(parts: [Part]) -> (math.Vec3, math.Vec3) {
+    let lo = math.Vec3.splat(1000.0)
+    let hi = math.Vec3.splat(-1000.0)
+    for p in parts {
+        if p.carve { continue }
+        let (a, b, r): (math.Vec3, math.Vec3, f32) = match p.form {
+            .Ellipsoid { at, r } => (at, at, std.f32.max(r.x, std.f32.max(r.y, r.z)))
+            .Capsule { a, b, ra, rb } => (a, b, std.f32.max(ra, rb))
+            .Torus { at, major, minor, stretch } => (at, at, (major + minor) * std.f32.max(stretch.x, stretch.z))
+            .Slab { at, half, .. } => (at, at, half.length())
+            .Gable { at, half_width, apex, depth, .. } => (v(at.x - half_width, 0.0, at.z - depth), v(at.x + half_width, apex, at.z + depth), 0.02)
+        }
+        lo = lo.min(a.min(b).sub(math.Vec3.splat(r)))
+        hi = hi.max(a.max(b).add(math.Vec3.splat(r)))
+    }
+    (lo, hi)
+}
+
+@derive(Copy)
+priv struct Grid { nx: u64, ny: u64, nz: u64, origin: math.Vec3, cell: f32 }
+
+priv fn at(g: Grid, a: u64, b: u64, c: u64) -> u64 { a + g.nx * (b + g.ny * c) }
+
+priv fn sample(blobs: [Blob], g: Grid) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(g.nx * g.ny * g.nz)
+    for c in 0..g.nz {
+        for b in 0..g.ny {
+            // Skip cells the field proves are far from the surface.
+            let skip: u64 = 0
+            let d: f32 = 0.0
+            for a in 0..g.nx {
+                if skip > 0 {
+                    skip -= 1
+                } else {
+                    d = field(blobs, g.origin.add(v(a.to_f32() * g.cell, b.to_f32() * g.cell, c.to_f32() * g.cell)))
+                    skip = std.f32.max(0.0, (d.abs() * 0.5 / g.cell).floor() - 2.0).to_u64()
+                }
+                out.push(d)
+            }
+        }
+    }
+    out
+}
+
+/// One point per cell the surface crosses, and the cell -> point + 1 table (0: none).
+priv fn net_points(grid: [f32], g: Grid) -> (Vec<math.Vec3>, Vec<u32>) {
+    let points: Vec<math.Vec3> = []
+    let ids: Vec<u32> = Vec.filled(g.nx * g.ny * g.nz, 0)
+    for c in 0..g.nz - 1 {
+        for b in 0..g.ny - 1 {
+            for a in 0..g.nx - 1 {
+                let corner: [f32; 8] = [0.0; 8]
+                let below: u64 = 0
+                for q in 0..8u64 {
+                    corner[q] = grid[at(g, a + (q & 1), b + ((q >> 1) & 1), c + (q >> 2))]
+                    if corner[q] < 0.0 { below += 1 }
+                }
+                if below == 0 || below == 8 { continue }
+                let sum = math.Vec3.ZERO
+                let crossings: f32 = 0.0
+                for q in 0..8u64 {
+                    for axis in 0..3u64 {
+                        let bit: u64 = 1 << axis
+                        if q & bit != 0 || (corner[q] < 0.0) == (corner[q | bit] < 0.0) { continue }
+                        let t = corner[q] / (corner[q] - corner[q | bit])
+                        let base = v((q & 1).to_f32(), ((q >> 1) & 1).to_f32(), (q >> 2).to_f32())
+                        let step = if axis == 0 { v(t, 0.0, 0.0) } else if axis == 1 { v(0.0, t, 0.0) } else { v(0.0, 0.0, t) }
+                        sum = sum.add(base).add(step)
+                        crossings += 1.0
+                    }
+                }
+                points.push(g.origin.add(v(a.to_f32(), b.to_f32(), c.to_f32()).add(sum.scale(1.0 / crossings)).scale(g.cell)))
+                ids[at(g, a, b, c)] = points.len().to_u32()
+            }
+        }
+    }
+    (points, ids)
+}
+
+priv fn quad(mut out: Vec<u32>, corners: [u32; 4], flip: bool) {
+    for i in corners { if i == 0 { return } }
+    let order: [u64; 6] = if flip { [0, 2, 1, 0, 3, 2] } else { [0, 1, 2, 0, 2, 3] }
+    for k in order { out.push(corners[k] - 1) }
+}
+
+priv fn net_faces(grid: [f32], ids: [u32], g: Grid) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in 1..g.nz - 1 {
+        for b in 1..g.ny - 1 {
+            for a in 1..g.nx - 1 {
+                let inside = grid[at(g, a, b, c)] < 0.0
+                if inside != (grid[at(g, a + 1, b, c)] < 0.0) {
+                    quad(mut out, [ids[at(g, a, b - 1, c - 1)], ids[at(g, a, b, c - 1)], ids[at(g, a, b, c)], ids[at(g, a, b - 1, c)]], !inside)
+                }
+                if inside != (grid[at(g, a, b + 1, c)] < 0.0) {
+                    quad(mut out, [ids[at(g, a - 1, b, c - 1)], ids[at(g, a - 1, b, c)], ids[at(g, a, b, c)], ids[at(g, a, b, c - 1)]], !inside)
+                }
+                if inside != (grid[at(g, a, b, c + 1)] < 0.0) {
+                    quad(mut out, [ids[at(g, a - 1, b - 1, c)], ids[at(g, a, b - 1, c)], ids[at(g, a, b, c)], ids[at(g, a - 1, b, c)]], !inside)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn gradient(blobs: [Blob], p: math.Vec3) -> math.Vec3 {
+    let e: f32 = 0.004
+    v(
+        field(blobs, p.add(v(e, 0.0, 0.0))) - field(blobs, p.sub(v(e, 0.0, 0.0))),
+        field(blobs, p.add(v(0.0, e, 0.0))) - field(blobs, p.sub(v(0.0, e, 0.0))),
+        field(blobs, p.add(v(0.0, 0.0, e))) - field(blobs, p.sub(v(0.0, 0.0, e))),
+    ).normalize_or_zero()
+}
+
+/// The four bones pulling hardest on a vertex, with weights that add up to 1.
+priv fn push_weights(mut out: Vec<f32>, pull: [f32]) {
+    let bones: [f32; 4] = [0.0; 4]
+    let weights: [f32; 4] = [0.0; 4]
+    for i in 0..pull.len() {
+        let slot: u64 = 0
+        while slot < 4 && weights[slot] >= pull[i] { slot += 1 }
+        if slot == 4 { continue }
+        let j: u64 = 3
+        while j > slot {
+            bones[j] = bones[j - 1]
+            weights[j] = weights[j - 1]
+            j -= 1
+        }
+        bones[slot] = i.to_f32()
+        weights[slot] = pull[i]
+    }
+    let total = weights[0] + weights[1] + weights[2] + weights[3]
+    for b in bones { out.push(b) }
+    for w in weights { out.push(if total > 0.0 { w / total } else { 0.0 }) }
+}
+
+/// Meshes `parts` on a grid of `cell`-sized cubes. `bones` is how many bones the parts name; 0 or 1
+/// makes a rigid mesh that follows bone 0.
+pub fn mesh(parts: [Part], cell: f32, bones: u64) -> Mesh {
+    let blobs: Vec<Blob> = [prepare(p) for p in parts]
+    let (lo, hi) = bounds(parts)
+    let pad = math.Vec3.splat(cell * 2.5)
+    let size = hi.sub(lo).add(pad.scale(2.0)).scale(1.0 / cell).ceil()
+    let g = Grid { nx: size.x.to_u64() + 1, ny: size.y.to_u64() + 1, nz: size.z.to_u64() + 1, origin: lo.sub(pad), cell }
+    let grid = sample(blobs, g)
+    let (points, ids) = net_points(grid, g)
+    let indices = net_faces(grid, ids, g)
+    let vertices: Vec<f32> = Vec.with_capacity(points.len() * STRIDE)
+    let pull: Vec<f32> = Vec.filled(std.num.max(bones, 1), 0.0)
+    for start in points {
+        // One Newton step pulls the point onto the real surface.
+        let slide = std.f32.clamp(field(blobs, start), -cell, cell) * 0.8
+        let p = start.sub(gradient(blobs, start).scale(slide))
+        let n = gradient(blobs, p)
+        for i in 0..pull.len() { pull[i] = 0.0 }
+        let total: f32 = 0.0
+        let head: f32 = 0.0
+        let ear: f32 = 0.0
+        let leg: f32 = 0.0
+        let tail: f32 = 0.0
+        for b in blobs {
+            let Near { d, along } = near(b, p)
+            let close = std.f32.max(d, -0.12)
+            let w = (-close / 0.035).exp()
+            total += w
+            match b.part.area {
+                .Plain => {}
+                .Head => { head += w }
+                .Ear => { ear += w }
+                .Leg => { leg += w }
+            }
+            tail += w * (b.part.tail_from + (b.part.tail_to - b.part.tail_from) * along)
+            if bones > 1 { pull[b.part.bone] = pull[b.part.bone] + (-close / b.part.soft).exp() } else { pull[0] = 1.0 }
+        }
+        for x in [p.x, p.y, p.z, n.x, n.y, n.z, head / total, tail / total, ear / total, leg / total] { vertices.push(x) }
+        push_weights(mut vertices, pull)
+    }
+    Mesh { vertices, indices }
+}
+
+/// A thin round thread along a quadratic curve, for whiskers.
+pub fn thread(a: math.Vec3, bend: math.Vec3, b: math.Vec3, radius: f32) -> Mesh {
+    let vertices: Vec<f32> = []
+    let indices: Vec<u32> = []
+    for i in 0..9u32 {
+        let t = i.to_f32() / 8.0
+        let p = a.lerp(bend, t).lerp(bend.lerp(b, t), t)
+        let along = bend.lerp(b, t).sub(a.lerp(bend, t)).normalize_or_zero()
+        let side = along.cross(math.Vec3.Y).normalize_or_zero()
+        let up = side.cross(along)
+        for j in 0..5u32 {
+            let angle = j.to_f32() * std.f32.TAU / 5.0
+            let n = side.scale(angle.cos()).add(up.scale(angle.sin()))
+            let q = p.add(n.scale(radius))
+            for x in [q.x, q.y, q.z, n.x, n.y, n.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { vertices.push(x) }
+            if i < 8 {
+                let here = i * 5 + j
+                let next = i * 5 + (j + 1) % 5
+                for k in [here, here + 5, next, next, here + 5, next + 5] { indices.push(k) }
+            }
+        }
+    }
+    Mesh { vertices, indices }
+}
+
+pub fn Mesh.append(mut m: Mesh, move other: Mesh) {
+    let base = m.vertex_count().to_u32()
+    m.vertices.append_copy(other.vertices)
+    for i in other.indices { m.indices.push(i + base) }
+}

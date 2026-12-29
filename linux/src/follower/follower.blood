@@ -1,0 +1,312 @@
+/// Decides where the character goes: it chases the pointer across a flat floor seen from high up.
+namespace critters.follower
+
+/// The camera looks down at this angle.
+pub const ELEVATION: f32 = 0.610_865_24
+priv const SIN: f32 = 0.573_576_4
+priv const COS: f32 = 0.819_152_1
+/// How far off the floor clicks land.
+priv const TAP_HEIGHT: f32 = 0.35
+/// The heading it settles on to sleep.
+priv const FACING: f32 = 0.3
+priv const CLICK_PATIENCE: f32 = 0.2
+pub const YAWN_SECONDS: f32 = 1.6
+
+@derive(Copy, Eq) pub enum Mode { Follow, Yawn, Run, Exit, Enter, Routine, Asleep }
+
+@derive(Copy) pub struct Step { pub habit: critters.critter.Habit, pub seconds: f32 }
+
+/// What each one does before lying down.
+pub fn routine(kind: critters.species.Kind) -> Vec<Step> {
+    match kind {
+        .Cat => [Step { habit: .Circle, seconds: 2.3 }, Step { habit: .Knead, seconds: 1.9 }]
+        .Duck => [Step { habit: .Circle, seconds: 1.5 }, Step { habit: .Preen, seconds: 1.6 }, Step { habit: .Wiggle, seconds: 0.9 }]
+        .Chicken => [Step { habit: .Scratch, seconds: 1.6 }, Step { habit: .Circle, seconds: 1.5 }, Step { habit: .Wiggle, seconds: 0.9 }]
+    }
+}
+
+/// Where its home stands on screen, in pixels; `front` and `lift` are in world units.
+@derive(Copy) pub struct Bed { pub x: f32, pub y: f32, pub front: f32, pub lift: f32 }
+
+@derive(Copy)
+pub struct Tuning {
+    /// Screen pixels per world unit.
+    pub scale: f32
+    pub gap: f32
+    pub speed: f32
+    pub rest_after: f32
+    /// Where to sleep, or nothing to sleep on the spot.
+    pub bed: Option<Bed>
+}
+
+@derive(Copy) pub struct Pointer { pub x: f32, pub y: f32, pub down: bool, pub clicked: bool }
+
+/// This frame's orders for the character, and how far it moved over the floor.
+@derive(Copy) pub struct Moved { pub drift: math.Vec3, pub control: critters.critter.Control }
+
+pub struct Follower {
+    /// Screen position of its feet.
+    pub x: f32
+    pub y: f32
+    pub heading: f32
+    pub mode: Mode
+    pub bed: Option<Bed>
+    pub rest: critters.critter.Rest
+    /// Set for one step when a drag ends happily.
+    pub love: bool
+    priv vx: f32
+    priv vz: f32
+    priv idle: f32
+    priv going: i32
+    priv queued: f32
+    priv held: f32
+    priv dragging: bool
+    priv grabbed: bool
+    priv last: Option<Pointer>
+    priv pressed_at: (f32, f32)
+    priv since: f32
+    priv step: u64
+    priv indoors: bool
+    priv circle_from: f32
+    priv circle_last: f32
+}
+
+pub fn Follower.new(x: f32, y: f32) -> Follower {
+    Follower {
+        x, y, heading: 0.4, mode: .Follow, bed: .None, rest: .Awake, love: false
+        vx: 0.0, vz: 0.0, idle: 0.0, going: 0, queued: 0.0, held: 0.0, dragging: false, grabbed: false, last: .None
+        pressed_at: (0.0, 0.0), since: 0.0, step: 0, indoors: false, circle_from: 0.0, circle_last: 0.0
+    }
+}
+
+/// Forgets its bed and starts following again.
+pub fn Follower.wake(mut f: Follower) {
+    f.mode = .Follow
+    f.idle = 0.0
+    f.indoors = false
+}
+
+priv fn wrap(a: f32) -> f32 { a.sin().atan2(a.cos()) }
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(x, lo, hi) }
+priv fn towards(dt: f32, rate: f32) -> f32 { 1.0 - (-rate * dt).exp() }
+
+pub fn Follower.advance(mut f: Follower, dt: f32, p: Pointer, mut c: critters.critter.Critter, o: Tuning) -> Moved {
+    let u = o.scale
+    let tx = (p.x - f.x) / u
+    let tz = ((p.y - f.y) / u + TAP_HEIGHT * COS) / SIN
+    let dist = std.f32.max(tx.hypot(tz), 0.0001)
+    let bearing = tx.atan2(tz)
+    // Coming from below, stand further back so the body never covers what is being pointed at.
+    let under = std.f32.max(0.0, -tz / dist) * std.f32.max(0.0, -tz / dist)
+    let moved = if f.last is .Some(q) { (p.x - q.x).hypot(p.y - q.y) } else { 0.0 }
+    f.last = .Some(p)
+    f.love = false
+    track_buttons(mut f, dt, p, mut c)
+
+    if moved > 1.5 || p.clicked || p.down {
+        if f.mode is .Yawn | .Run | .Enter | .Routine | .Asleep {
+            c.jump(2.6)
+            // Out through the door, not the roof.
+            f.mode = if f.bed.is_some() && c.is_cat() && f.indoors { .Exit } else { .Follow }
+            f.since = 0.0
+            f.indoors = false
+        }
+        f.idle = 0.0
+        f.rest = .Awake
+    } else if f.going == 0 && f.mode == .Follow {
+        f.idle += dt
+    }
+    if f.mode == .Follow {
+        f.rest = if f.idle > o.rest_after { .Sit } else { .Awake }
+        if f.idle > o.rest_after * 2.0 + 4.0 {
+            f.mode = .Yawn
+            f.since = 0.0
+            f.bed = o.bed
+        }
+    }
+    if f.mode != .Follow { return bedtime(mut f, dt, mut c, o) }
+
+    let reach = if f.dragging { 1.05 + under } else { 1.35 + o.gap + 1.55 * under }
+    let off = dist - reach
+    if f.going == 0 {
+        if off > (if f.dragging { 0.12 } else { 0.45 }) { f.going = 1 } else if off < -0.65 && !f.dragging { f.going = -1 }
+    } else if (if f.going > 0 { off < 0.05 } else { off > -0.08 }) {
+        f.going = 0
+    }
+    let cap = top_speed(o)
+    let v: f32 = if f.going > 0 {
+        clamp(off * (if f.dragging { 9.0 } else { 3.3 }), 0.8, cap * (if f.dragging { 1.8 } else { 1.0 }))
+    } else if f.going < 0 { -1.5 } else { 0.0 }
+    let k = towards(dt, if f.dragging { 22.0 } else { 10.0 })
+    f.vx += (tx / dist * v - f.vx) * k
+    f.vz += (tz / dist * v - f.vz) * k
+    let drift = glide(mut f, dt, u)
+
+    let speed = f.vx.hypot(f.vz)
+    let forward = f.going >= 0
+    let want = if f.rest != .Awake { clamp(bearing, -0.85, 0.85) } else if speed > 0.5 && forward && !f.dragging { f.vx.atan2(f.vz) } else { bearing }
+    let turn = clamp(wrap(want - f.heading) * (if f.rest != .Awake { 2.5 } else { 11.0 }), -13.0, 13.0)
+    f.heading = wrap(f.heading + turn * dt)
+
+    let arm = std.f32.min(dist, reach + 0.5)
+    let side = wrap(bearing - f.heading)
+    let target = math.Vec3.new(side.sin() * arm, TAP_HEIGHT, side.cos() * arm)
+    if f.queued > 0.0 {
+        f.queued -= dt
+        if f.dragging {
+            f.queued = 0.0
+        } else if off < 0.9 && side.abs() < 0.9 {
+            c.tap(target)
+            f.queued = 0.0
+        }
+    }
+    f.grabbed = f.dragging && (f.grabbed || off < 0.9)
+    Moved { drift, control: critters.critter.Control {
+        speed: if forward { speed } else { -speed }
+        turn
+        rest: f.rest
+        drag: f.grabbed && off < 1.6
+        target: .Some(target)
+        look_yaw: side
+        look_pitch: if speed > 0.5 { 0.0 } else { clamp(0.12 - 0.1 * (dist - 1.3), -0.1, 0.2) }
+    } }
+}
+
+priv fn track_buttons(mut f: Follower, dt: f32, p: Pointer, mut c: critters.critter.Critter) {
+    if p.clicked {
+        f.queued = CLICK_PATIENCE
+        f.pressed_at = (p.x, p.y)
+        f.held = 0.0
+    }
+    if p.down {
+        f.held += dt
+        if f.held > 0.12 && (p.x - f.pressed_at.0).hypot(p.y - f.pressed_at.1) > 7.0 { f.dragging = true }
+        return
+    }
+    if f.dragging && f.grabbed {
+        c.happy = 1.1
+        f.love = true
+    }
+    f.dragging = false
+    f.grabbed = false
+    f.held = 0.0
+}
+
+/// Small characters still cross the screen quickly.
+priv fn top_speed(o: Tuning) -> f32 { 24.0 * o.speed * std.f32.max(1.0, 50.0 / o.scale) }
+
+/// Moves by the current velocity and returns the drift in world units.
+priv fn glide(mut f: Follower, dt: f32, scale: f32) -> math.Vec3 {
+    let dx = f.vx * dt
+    let dz = f.vz * dt
+    f.x += dx * scale
+    f.y += dz * scale * SIN
+    math.Vec3.new(dx, 0.0, dz)
+}
+
+@derive(Copy) priv struct Walk { left: f32, turn: f32, drift: math.Vec3, speed: f32 }
+
+priv fn walk_to(mut f: Follower, x: f32, y: f32, dt: f32, scale: f32, fastest: f32, backwards: bool) -> Walk {
+    let tx = (x - f.x) / scale
+    let tz = (y - f.y) / scale / SIN
+    let left = std.f32.max(tx.hypot(tz), 0.0001)
+    let v = std.f32.min(clamp(left * 3.6, 0.9, fastest), left / dt)
+    let k = towards(dt, 14.0)
+    f.vx += (tx / left * v - f.vx) * k
+    f.vz += (tz / left * v - f.vz) * k
+    let drift = glide(mut f, dt, scale)
+    let want = if backwards { FACING } else { f.vx.atan2(f.vz) }
+    let turn = clamp(wrap(want - f.heading) * 11.0, -13.0, 13.0)
+    f.heading = wrap(f.heading + turn * dt)
+    Walk { left, turn, drift, speed: f.vx.hypot(f.vz) * (if backwards { -1.0 } else { 1.0 }) }
+}
+
+priv fn enter_mode(mut f: Follower, mode: Mode) {
+    f.mode = mode
+    f.since = 0.0
+    f.step = 0
+}
+
+/// Yawn, run home, routine, climb in, sleep. Without a home, the routine happens on the spot.
+priv fn bedtime(mut f: Follower, dt: f32, mut c: critters.critter.Critter, o: Tuning) -> Moved {
+    f.since += dt
+    let t = f.since
+    f.rest = .Awake
+    let lift = if f.bed is .Some(b) && f.indoors { b.lift } else { 0.0 }
+    let still = critters.critter.Control { lift }
+    match f.mode {
+        .Yawn => {
+            f.vx = 0.0
+            f.vz = 0.0
+            let turn = wrap(clamp(f.heading, -0.85, 0.85) - f.heading) * 4.0
+            f.heading += turn * dt
+            if t > YAWN_SECONDS { enter_mode(mut f, if f.bed.is_some() { .Run } else { .Routine }) }
+            Moved { drift: math.Vec3.ZERO, control: critters.critter.Control { turn, act: .Some(critters.critter.Act { habit: .Yawn, progress: std.f32.min(1.0, t / YAWN_SECONDS) }), ..still } }
+        }
+        .Run | .Exit => {
+            let .Some(b) = f.bed else { f.wake(); return Moved { drift: math.Vec3.ZERO, control: still } }
+            let leaving = f.mode == .Exit
+            let fastest = if leaving { 9.0 } else { std.f32.min(top_speed(o), 16.0 * std.f32.max(1.0, 50.0 / o.scale)) }
+            let g = walk_to(mut f, b.x, b.y + b.front * o.scale * SIN, dt, o.scale, fastest, false)
+            if g.left < 0.1 || leaving && t > 0.6 {
+                if leaving { enter_mode(mut f, .Follow) } else if c.is_cat() { enter_mode(mut f, .Routine) } else {
+                    enter_mode(mut f, .Enter)
+                    f.indoors = true
+                    c.jump(3.4)
+                }
+            }
+            Moved { drift: g.drift, control: critters.critter.Control { speed: g.speed, turn: g.turn, ..still } }
+        }
+        .Enter => {
+            let .Some(b) = f.bed else { f.wake(); return Moved { drift: math.Vec3.ZERO, control: still } }
+            f.indoors = true
+            let g = walk_to(mut f, b.x, b.y, dt, o.scale, if c.is_cat() { 1.7 } else { 3.4 }, c.is_cat())
+            if g.left < 0.07 {
+                f.vx = 0.0
+                f.vz = 0.0
+                enter_mode(mut f, if c.is_cat() { .Asleep } else { .Routine })
+            }
+            Moved { drift: g.drift, control: critters.critter.Control { speed: g.speed, turn: g.turn, ..still } }
+        }
+        .Routine => perform(mut f, dt, c, o.scale, still)
+        .Asleep | .Follow => {
+            f.rest = .Sleep
+            let turn = wrap(FACING - f.heading) * 3.0
+            f.heading = wrap(f.heading + turn * dt)
+            Moved { drift: math.Vec3.ZERO, control: critters.critter.Control { rest: .Sleep, ..still } }
+        }
+    }
+}
+
+priv fn perform(mut f: Follower, dt: f32, c: critters.critter.Critter, scale: f32, still: critters.critter.Control) -> Moved {
+    f.vx = 0.0
+    f.vz = 0.0
+    let steps = routine(c.kind)
+    let now = steps[f.step]
+    let progress = std.f32.min(1.0, f.since / now.seconds)
+    if f.since <= dt * 1.5 {
+        f.circle_from = f.heading
+        f.circle_last = f.heading
+    }
+    if f.since >= now.seconds {
+        f.since = 0.0
+        f.step += 1
+        if f.step >= steps.len() { enter_mode(mut f, if c.is_cat() && f.bed.is_some() { .Enter } else { .Asleep }) }
+    }
+    if now.habit != .Circle {
+        let turn = wrap(FACING - f.heading) * 7.0
+        f.heading = wrap(f.heading + turn * dt)
+        return Moved { drift: math.Vec3.ZERO, control: critters.critter.Control { turn, act: .Some(critters.critter.Act { habit: now.habit, progress }), ..still } }
+    }
+    let rounds: f32 = if c.is_cat() { 2.0 } else { 1.0 }
+    let total = wrap(FACING - f.circle_from) + std.f32.TAU * rounds
+    let h = f.circle_from + total * progress * progress * (3.0 - 2.0 * progress)
+    let spin = (h - f.circle_last) / dt
+    f.circle_last = h
+    f.heading = wrap(h)
+    let along = spin * (if c.is_cat() { 0.3 } else { 0.08 }) * dt
+    let drift = math.Vec3.new(h.sin() * along, 0.0, h.cos() * along)
+    f.x += drift.x * scale
+    f.y += drift.z * scale * SIN
+    Moved { drift, control: critters.critter.Control { speed: 1.3 * std.f32.min(1.0, spin / 2.0), turn: spin * 0.5, ..still } }
+}
