@@ -206,7 +206,7 @@ export class Character {
     this.blink -= dt; if (this.blink < -0.13) this.blink = 1.6 + Math.random() * 3.6;
     const open = (this.blink < 0 ? 0 : 1) * (1 - ss(0.3, 0.7, w.sleep)) * (1 - 0.12 * w.sit) * (1 - this.actE * (this.act === 'yawn' ? 1 : this.act === 'knead' ? 0.45 : 0));
     u.uOpen.value = open; u.uLook.value.set(clamp(this.lookY * 1.3 + this.lag * 0.05, -1, 1), clamp(-this.lookP * 2, -1, 1));
-    this.happy = max(0, this.happy - dt); u.uHappy.value = this.happy > 0 && w.sleep < 0.3 ? 1 : 0; u.uDizzy.value = this.act === 'dizzy' && this.actE > 0.35 ? 1 + ((t * 1.1) % 1) : 0;
+    this.happy = max(0, this.happy - dt); u.uHappy.value = this.happy > 0 && w.sleep < 0.3 ? 1 : 0;
     u.uBoil.value = Math.floor(t * (w.sleep > 0.5 ? 2 : 6)) % 64;
     this.lift = damp(this.lift || 0, c.lift || 0, 9, dt); this.root.position.y = this.hop + this.lift;
     (cat ? this.poseCat : this.poseBird).call(this, c, A, t);
@@ -255,8 +255,6 @@ export class Character {
     const E = this.actE;
     if (E > 0.01 && this.act === 'yawn') { const q = 0.02 * sin(t * 22); blend(p, { ...p, body: [0, -0.07, -0.14, 0.34, 0, 0], head: [0, 0.03 + q, 0.04, -0.62, 0, 0.05], feet: feet([[-0.04, 0, 0.36], [0.04, 0, 0.36], [0, 0, -0.06], [0, 0, -0.06]]), tail: [1.0, 0.24, 0, 0.16 * sin(t * 5)], ear: [-0.35, 0] }, E); }
     if (E > 0.01 && this.act === 'knead') { const a = sin(t * 9); blend(p, { ...p, body: [0.03 * a, -0.03, 0, 0.1, 0.04 * a, 0.05 * a], head: [0, -0.06, 0.04, 0.2, 0, 0.05 * a], feet: feet([[0.03, max(0, a) * 0.17, 0.16], [-0.03, max(0, -a) * 0.17, 0.16], [0, 0, 0.03], [0, 0, 0.03]]), tail: [0.75, 0.24, 0.1, 0.25 * sin(t * 3)] }, E); }
-    if (E > 0.01 && this.act === 'dizzy') { const a = sin(t * 5), b = cos(t * 5); blend(p, { ...p, body: [0.09 * a, -0.05, 0.03 * b, 0.05 * b, 0.1 * b, 0.17 * a], head: [0.07 * a, -0.03, 0.05 * b, 0.1 * b, 0.16 * b, 0.3 * sin(t * 5 - 0.8)],
-      feet: feet([[-0.07, 0, 0.07], [0.07, 0, 0.07], [-0.08, 0, -0.05], [0.08, 0, -0.05]]), tail: [0.3 + 0.2 * b, 0.12, 0.35 * a, 0.3 * b], ear: [-0.25, 0] }, E); }
     let d = w.drag;
     if (d > 0.001) { const g = sin(t * 13); blend(p, { ...p, body: [0, -0.03 + p.body[1], -0.12, 0.1, 0.09 * g, 0.05 * g], head: [0, -0.1, 0.06, 0.16, -0.05 * g, 0.06 * sin(t * 7)], tail: [0.95, 0.2, 0.3 * g, 0.2 * g], ear: [0.12, 0] }, d); }
     // --- apply
@@ -294,7 +292,7 @@ export class Character {
     const q = p.tail, flick = this.fid.k === 2 ? this.fidW * sin(t * 10) * 0.35 : 0;
     B.t0.rotation.set(q[0] - bb[3], q[2] * 0.6 - this.lag * 0.06, 0, 'YXZ');
     for (let i = 1; i < 5; i++) B['t' + i].rotation.set(q[1], q[2] + (q[3] + flick) * sin(i * 0.9 + 0.4) - this.lag * 0.05, 0, 'YXZ');
-    this.sh.uMouth.value = max(this.act === 'yawn' ? E : this.act === 'dizzy' ? 0.35 * E : 0, d * (0.6 + 0.4 * sin(t * 9)), strike, w.run * w.move * 0.45);
+    this.sh.uMouth.value = max(this.act === 'yawn' ? E : 0, d * (0.6 + 0.4 * sin(t * 9)), strike, w.run * w.move * 0.45);
     this.placeCollar(0.42, bb[3]);
   }
 
@@ -329,7 +327,6 @@ export class Character {
         const k = [max(0, g), max(0, -g)]; blend(p, { ...p, body: [0.04 * g, 0.03, 0, 0.3, 0.1 * g, 0.06 * g], head: [0, 0.02, 0.05, 0.15, 0, 0], feet: [0, k[0] * 0.16, 0.16 - k[0] * 0.45, 0, k[1] * 0.16, 0.16 - k[1] * 0.45], wing: [0.3, 0.1 * g], tail: [0, 0.2 * g] }, E);
         if ((this.strawT = (this.strawT || 0) - 1) < 0 && abs(g) > 0.8) { this.strawT = 7; this.events.push({ type: 'straw', p: new THREE.Vector3(g > 0 ? -0.2 : 0.2, 0.35, -0.3) }); }
       }
-      if (ak === 'dizzy') { const a = sin(t * 5), b = cos(t * 5); blend(p, { ...p, body: [0.09 * a, -0.05, 0.03 * b, 0.05 * b, 0.1 * b, 0.19 * a], head: [0.11 * a, -0.04, 0.07 * b, 0.08 * b, 0.16 * b, 0.3 * sin(t * 5 - 0.8)], feet: [-0.06, 0, 0.05, 0.06, 0, 0.05], wing: [0.75 + 0.3 * a, 0.12 * b], tail: [0, 0.25 * a] }, E); }
       if (ak === 'wiggle') { const q = sin(t * 19); blend(p, { ...p, body: [0.045 * q, duck ? -0.1 : -0.14, 0, -0.03, 0.14 * q, 0.1 * q], head: [0, -0.12, -0.02, 0, 0, -0.05 * q], wing: [0.42 + 0.12 * q, 0], tail: [0, 0.55 * q] }, E); }
     }
     const d = w.drag, T = this.tgt, bb = p.body;
@@ -368,7 +365,7 @@ export class Character {
     }
     B.tail.rotation.set(p.tail[0], p.tail[1], 0);
     let mo = max(strike > 0.02 ? (A.t < 0.42 ? 1 : 0.35) : 0, d * 0.25, w.run * w.move * 0.4, F && fk === 0 && duck ? 0.3 : 0);
-    if (ak === 'yawn') mo = max(mo, E); if (ak === 'dizzy') mo = max(mo, 0.45 * E);
+    if (ak === 'yawn') mo = max(mo, E);
     this.sh.uMouth.value = mo;
     if (this.jaw) { // hinge the lower beak at the back of the mouth
       const py = this.S.beak[1] - 0.02, pz = 0.55; this.jaw.rotation.x = mo * 0.5; const o = _v.set(0, py, pz); const r = o.clone().applyAxisAngle(_x, mo * 0.5); this.jaw.position.copy(R.head).negate().add(o).sub(r);
