@@ -1,0 +1,5 @@
+ICON ICON "../assets/icon.ico"
+1 24 "pet.manifest"
+1 VERSIONINFO
+FILEVERSION 0,0,0,0
+{ BLOCK "StringFileInfo" { BLOCK "040904b0" { VALUE "FileDescription", "Cursor Critters" VALUE "ProductName", "Cursor Critters" VALUE "CompanyName", "Cursor Critters" } } BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 } }

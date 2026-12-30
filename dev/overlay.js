@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Stage, VIEW, ELEV } from './lib/stage.js'; import { Character } from './lib/character.js'; import { Follower } from './lib/follower.js';
-import { HOMES } from './lib/home.js'; import { pointerArt } from './lib/pointer.js';
+import { Stage, VIEW, ELEV } from '../src/lib/stage.js'; import { Character } from '../src/lib/character.js'; import { Follower } from '../src/lib/follower.js';
+import { HOMES } from '../src/lib/home.js'; import { pointerArt } from './pointer.js';
 const api = window.critter, cv = document.getElementById('c'), hv = document.getElementById('h');
 const CALM = 28; // ms between looks at the pointer while nothing much happens: about 30 pictures a second, or 10 asleep
 const NEAR = 2.1, WIDE = 8, HVIEW = 4.8; // how close it must be to share one picture with its home; the views (world units) for that and for the home alone

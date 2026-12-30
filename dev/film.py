@@ -11,7 +11,7 @@ LOOK=dict(cat='{pat:1,a:"#ffa94a",b:"#e06a22",c:"#fff1dc",eye:"#8ccf5a",neck:"be
 with sync_playwright() as p:
     b=p.chromium.launch(args=["--use-angle=swiftshader","--enable-unsafe-swiftshader"]); pg=b.new_page(viewport=dict(width=900,height=520)); pg.on("pageerror",lambda e:print("ERR",e))
     pg.add_init_script(looks()%("{species:'%s',looks:{%s:%s},size:58,speed:1,gap:.2,restAfter:8,border:true,opacity:1}"%(sp,sp,LOOK[sp])))
-    pg.goto("file://"+os.path.abspath("src")+"/overlay.html"); pg.wait_for_timeout(1500)
+    pg.goto("file://"+os.path.abspath("dev")+"/overlay.html"); pg.wait_for_timeout(1500)
     out=[]
     def st(n,**k): pg.evaluate("([n,k])=>{Object.assign(__s,k);__step(n)}",[n,k])
     def cap(x,y):

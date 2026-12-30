@@ -82,8 +82,10 @@ function bounds(parts) {
   return [lo, hi];
 }
 
+export const detail = { k: 1 }; // the native pet asks for coarser models
 // boneIndex: map name -> index for skinned meshes, or null for rigid ones
 export function meshParts(rawParts, cell, boneIndex = null) {
+  cell *= detail.k;
   const parts = rawParts.map(prep);
   const [lo, hi] = bounds(parts);
   const pad = cell * 2.5;

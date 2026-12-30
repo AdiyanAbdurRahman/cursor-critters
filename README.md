@@ -17,6 +17,8 @@ In the studio you can spin each character around in 3D and change colors, patter
 
 ![The studio window](docs/studio.png)
 
+The character needs less than 1 MB of memory. Only the studio is bigger, and it closes completely when you close its window.
+
 Press **Ctrl + Alt + C** to hide or show your character. To quit, use the icon near the clock.
 
 ## Installing
@@ -69,6 +71,8 @@ You need [Node.js](https://nodejs.org) 22 or newer.
 
     npm install
     npm start
+
+The character itself is `native/pet.exe`, which is included ready-made. To build it from `native/pet.cpp`, install the Visual Studio C++ build tools and run `npm run native`.
 
 To make the installer, put [NSIS](https://nsis.sourceforge.io) on your PATH, then run `npm run package`. It appears at `out/Cursor-Critters-Setup.exe`.
 

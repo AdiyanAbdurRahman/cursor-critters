@@ -3,7 +3,7 @@ import { Stage, ELEV } from './lib/stage.js'; import { Character } from './lib/c
 import { ROUTINE, YAWN } from './lib/follower.js';
 import { HOMES } from './lib/home.js'; import { showNews } from './lib/news.js';
 import { SPECIES, NECK, HAT, FACE, lookOf } from './lib/species.js'; import * as THREE from 'three';
-const api = window.critter || { get: async () => ({ visible: true, species: 'cat', looks: null, size: 29, speed: 1, gap: 0.2, restAfter: 8, border: true, opacity: 1, pointer: 'windows', startup: false, home: true }), set() {}, onSettings() {}, pointerArt() {}, update: async () => ({ state: 'idle', current: '' }), onUpdate() {} };
+const api = window.critter || { get: async () => ({ visible: true, species: 'cat', looks: null, size: 29, speed: 1, gap: 0.2, restAfter: 8, border: true, opacity: 1, pointer: 'windows', startup: false, home: true }), set() {}, onSettings() {}, update: async () => ({ state: 'idle', current: '' }), onUpdate() {} };
 const $ = (s) => document.querySelector(s), el = (t, p = {}, ...k) => { const e = document.createElement(t); for (const [a, v] of Object.entries(p)) a in e && a !== 'role' ? (e[a] = v) : e.setAttribute(a, v); e.append(...k); return e; };
 const PAL = {
   fur: ['#ffffff', '#ffe9c9', '#ffa94a', '#c9682f', '#77503f', '#a9b4c6', '#4a4660'], bird: ['#ffffff', '#ffd93b', '#ffa94a', '#c9682f', '#a9dcf2', '#d6b8f2', '#4d5274'],
