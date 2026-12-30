@@ -10,7 +10,7 @@ with sync_playwright() as p:
     for sp in sys.argv[1:]:
         pg=b.new_page(viewport=dict(width=460,height=300),device_scale_factor=2); pg.on("pageerror",lambda e:print("ERR",e)); pg.on("console",lambda m:print("LOG",m.text[:600]) if "ReadPix" not in m.text else 0)
         pg.add_init_script(ns['looks']().replace("displays:[]","displays:[{id:1,x:0,y:0,width:460,height:300,area:{x:0,y:0,width:460,height:276}}]").replace("move(){}","move(){},pointerArt(){}")%("{species:'%s',looks:{%s:%s},size:29,speed:1,gap:.2,restAfter:3,border:true,opacity:1,home:true,pointer:'dot'}"%(sp,sp,ns['LOOK'][sp])))
-        pg.goto("file://"+os.path.abspath("src")+"/overlay.html"); pg.wait_for_timeout(1500); out=[]
+        pg.goto("file://"+os.path.abspath("dev")+"/overlay.html"); pg.wait_for_timeout(1500); out=[]
         def cap(t):
             im=Image.open(io.BytesIO(pg.screenshot())).convert("RGB"); d=ImageDraw.Draw(im); d.rectangle([0,552,920,600],outline=(150,150,150)); d.rectangle([0,0,919,599],outline=(0,0,0)); d.text((830,10),"%.1fs"%t,fill=(0,0,0)); out.append(im.resize((460,300),Image.LANCZOS))
         T=0

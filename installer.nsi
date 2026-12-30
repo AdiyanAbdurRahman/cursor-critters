@@ -73,6 +73,8 @@ Section
   !insertmacro OwnFolder
   nsExec::Exec 'taskkill /IM "${APP}.exe" /F'
   Pop $0
+  nsExec::Exec 'taskkill /IM "${APP} Studio.exe" /F'
+  Pop $0
   Sleep 600
   ${If} $Old != ""
   ${AndIf} ${FileExists} "$Old\Uninstall.exe"
@@ -82,7 +84,7 @@ Section
     RMDir "$Old"
   ${EndIf}
   SetOutPath "$INSTDIR"
-  File /r "out/Cursor Critters-win32-x64/*.*"
+  File /r "out/app/*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${APP}.exe"
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${APP}.exe"
@@ -104,6 +106,8 @@ SectionEnd
 
 Section Uninstall
   nsExec::Exec 'taskkill /IM "${APP}.exe" /F'
+  Pop $0
+  nsExec::Exec 'taskkill /IM "${APP} Studio.exe" /F'
   Pop $0
   Sleep 600
   System::Call 'user32::SystemParametersInfoW(i 0x57, i 0, p 0, i 0)'

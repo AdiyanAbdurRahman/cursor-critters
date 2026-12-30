@@ -18,11 +18,19 @@ By contributing, you agree that your work is shared under the [MIT License](LICE
 | `src/lib/shaders.js` | Ink lines, paint, coat patterns and the sticker border |
 | `src/lib/sdf.js` | Turns the body shapes into 3D models |
 | `src/lib/stage.js` | Camera, drawing and small effects such as stars and Zs |
-| `src/overlay.js` | The character on the desktop |
+| `src/lib/bake.js` | Turns a finished character into a file for the pet |
+| `native/pet.cpp` | The character on the desktop: habits, poses and drawing |
+| `native/paint.h` | The look, as in `shaders.js` |
+| `native/pet-window.h` | Its windows, tray icon and main loop |
+| `native/app.h` | Settings, pointers, starting with Windows, the update check and opening the studio |
 | `src/studio.js` | The studio window |
-| `src/main.js` | Windows, tray icon and settings |
-| `src/updater.js`, `src/update.js` | The update check and its popup |
-| `native/winmouse.c` | Mouse buttons and pointer swapping |
+| `src/main.js` | Opens the studio |
+| `src/settings.js`, `src/pets.js` | The settings file, and keeping the pet's files up to date |
+| `src/updater.js`, `src/update.js` | What's new in an update, and installing it |
+
+On Windows this is two programs. `Cursor Critters.exe` (`native/`) is always running and draws the character itself, so it stays under 1 MB. The studio (`src/`, Electron and three.js) runs only while its window is open. They share `%APPDATA%\Cursor Critters\settings.json`, and the studio puts ready-to-draw models in the `pets` folder next to it.
+
+Habits, poses and the look exist in both: JavaScript for the studio's preview, C++ for the desktop. Change both.
 
 ## The Linux version
 
@@ -56,13 +64,17 @@ In `linux/`, run `blood test` for the tests and `blood run` to start it. To see 
 2. Give it a coat pattern in `src/lib/shaders.js`.
 3. Two-legged characters can reuse `poseBird` and four-legged ones `poseCat` in `src/lib/character.js`.
 4. Add a home in `src/lib/home.js` and a bedtime routine in `src/lib/follower.js`.
-5. Add its name to the tray menu in `src/main.js`, and to `VERB` in `src/studio.js`.
+5. Do the same in `native/pet.cpp`, and add its name to the tray menu in `native/pet-window.h`, to `SPECIES` in `native/app.h`, to `ALL` in `src/pets.js`, and to `VERB` in `src/studio.js`.
 
-## The native module
+When a model changes, raise `VERSION` in `src/pets.js` so everybody's files are made again.
 
-`native/winmouse.node` is built from `native/winmouse.c`. After changing the C file, rebuild it with MinGW-w64:
+## The native program
 
-    x86_64-w64-mingw32-gcc -O2 -s -shared -static-libgcc -fno-strict-aliasing native/winmouse.c -o native/winmouse.node -luser32
+`native/pet.exe` is in the repository because the installer is built where it can't be. After changing anything in `native/`, rebuild it on Windows with the Visual Studio C++ build tools, and commit `pet.exe` and `pet.sum` too:
+
+    npm run native
+
+`npm run package` stops if they don't match the source code. To check that it is still light, run `dev\bench.ps1`.
 
 ## Releasing for Windows
 

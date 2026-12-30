@@ -1,4 +1,5 @@
-// Asks GitHub once, shortly after starting, whether there is a newer version, and installs it if the person agrees.
+// Asks GitHub whether there is a newer version, shows what is in it, and installs it if the person agrees. The pet itself
+// makes the light check each time it starts (check() in native/app.h) and opens the popup through here.
 const { app, BrowserWindow, ipcMain, net } = require('electron');
 const fs = require('fs'), path = require('path'), { createHash } = require('crypto'), { spawn } = require('child_process');
 const REPO = 'AdiyanAbdurRahman/cursor-critters', FILE = 'Cursor-Critters-Setup.exe', TEMP = 'cursor-critters-update-';
@@ -19,11 +20,12 @@ async function check() {
     // Only offered once its installer is up, comes from this project, and can be verified.
     if (!newer(rel.tag_name, info.current) || !sum || !a.browser_download_url.startsWith(`https://github.com/${REPO}/releases/download/`)) return set({ state: 'latest' });
     found = { url: a.browser_download_url, size: a.size, sum };
-    set({ state: 'new', version: rel.tag_name.replace(/^v/, ''), notes: plain(rel.body) }); ask();
+    set({ state: 'new', version: rel.tag_name.replace(/^v/, ''), notes: plain(rel.body) });
   } catch (e) { console.error('update check', e.message); set({ state: 'failed' }); } // offline, most likely: try again next start
 }
 
 function ask() {
+  if (popup) return popup.focus();
   popup = new BrowserWindow({ width: 440, height: 380, useContentSize: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, title: 'Cursor Critters', backgroundColor: '#ffffff', show: false, icon: opts.icon, webPreferences: opts.web });
   popup.setMenu(null); popup.loadFile(path.join(__dirname, 'update.html')); popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   popup.once('ready-to-show', () => popup?.show());
@@ -54,13 +56,9 @@ async function install() {
   } finally { if (job === my) job = null; }
 }
 
-// installers left by earlier updates
-const tidy = () => { const t = app.getPath('temp'); fs.readdir(t, (_, all = []) => { for (const f of all || []) if (f.startsWith(TEMP)) fs.rm(path.join(t, f), { recursive: true, force: true }, () => {}); }); };
-
 ipcMain.handle('update', () => info);
 ipcMain.on('update-answer', (e, yes) => { if (!popup || e.sender !== popup.webContents) return; if (!yes) popup.close(); else if (!job) install(); });
 // o: { icon, web } for the popup. onChange: told whenever there is news
-exports.start = (o, onChange) => {
-  opts = o; tell = onChange; if (!app.isPackaged) return; // running from the source code: nothing to replace
-  setTimeout(() => { tidy(); check(); }, 4000); // let the character appear first
-};
+let checked = null;
+exports.start = (o, onChange) => { opts = o; tell = onChange; if (app.isPackaged) checked = check(); }; // running from the source code: nothing to replace
+exports.offer = async () => { await checked; if (found) ask(); else if (!BrowserWindow.getAllWindows().length) app.quit(); };
